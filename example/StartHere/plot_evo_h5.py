@@ -3,7 +3,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 
-fname = "output_smoketest/winds_mig_psi0.01_Mdot1.0e-08_M1.0e-01_Rd5.0e+01.h5"
+fname = "output_B26_full/winds_mig_psi0.01_Mdot1.0e-08_M1.0e-01_Rd5.0e+01.h5"
 
 
 with h5py.File(fname, "r") as f:
@@ -99,7 +99,7 @@ ax.legend()
 
 
 plt.tight_layout()
-plt.savefig("output_smoketest/smoketest_evolution.png", dpi=200, bbox_inches="tight")
+plt.savefig("output_B26_full/smoketest_evolution.png", dpi=200, bbox_inches="tight")
 plt.close()
 
 print("Saved plot to output_smoketest/smoketest_evolution.png")
