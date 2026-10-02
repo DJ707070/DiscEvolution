@@ -160,7 +160,205 @@ class Tazzari2016(object):
 
         return kappa * (self._eps / 0.01)
         
-        
+
+class Birnstiel2018(object):
+    """Monochromatic dust opacities based on Birnstiel et al. (2018).
+
+    The opacity table uses the default DSHARP dust composition and a
+    power-law grain-size distribution
+
+        n(a) da ~ a^-q da
+
+    with q = 3.5.
+
+    The tabulated opacity is averaged over grain sizes from
+
+        amin = 1e-5 cm
+
+    up to a variable maximum grain size amax.
+
+    Unlike Zhu2012 and Tazzari2016, this class is intended for
+    monochromatic synthetic observations rather than the thermal EOS.
+
+    The default returned quantity is the absorption opacity
+
+        kappa_abs(lambda, amax)
+
+    in cm^2 per gram of dust.
+
+    args:
+        None
+
+    call args:
+        wavelength : float or array of float
+            Observing wavelength, cm.
+
+        amax : float or array of float
+            Maximum grain size of the assumed grain-size distribution, cm.
+
+    References:
+        Birnstiel, T., Dullemond, C. P., Zhu, Z., et al. 2018,
+        ApJL, 869, L45.
+    """
+
+    def __init__(self):
+
+        data_dir = os.path.join(
+            os.path.dirname(__file__),
+            "data",
+            "opacity"
+        )
+
+        table_file = os.path.join(
+            data_dir,
+            "birnstiel2018_q3p5.npz"
+        )
+
+        with np.load(table_file) as data:
+
+            wavelength = data["wavelength"]
+            amax = data["amax"]
+
+            kappa_abs = data["kappa_abs"]
+            kappa_sca = data["kappa_sca"]
+
+            self._q = float(data["q"])
+            self._amin = float(data["amin"])
+            self._rho_s_dsharp = float(
+                data["rho_s_dsharp"]
+            )
+
+        self._wavelength_min = wavelength[0]
+        self._wavelength_max = wavelength[-1]
+
+        self._amax_min = amax[0]
+        self._amax_max = amax[-1]
+
+        # Interpolate in log(lambda), log(amax), log(kappa).
+        #
+        # kappa_abs and kappa_sca have shape:
+        #
+        #     (N_wavelength, N_amax)
+        #
+        self._kappa_abs = RegularGridInterpolator(
+            (
+                np.log(wavelength),
+                np.log(amax)
+            ),
+            np.log(kappa_abs),
+            bounds_error=True
+        )
+
+        self._kappa_sca = RegularGridInterpolator(
+            (
+                np.log(wavelength),
+                np.log(amax)
+            ),
+            np.log(kappa_sca),
+            bounds_error=True
+        )
+
+
+    def _evaluate(self, interpolator, wavelength, amax):
+        """Evaluate one of the opacity interpolators."""
+
+        wavelength = np.asarray(
+            wavelength,
+            dtype=float
+        )
+
+        amax = np.asarray(
+            amax,
+            dtype=float
+        )
+
+        wavelength, amax = np.broadcast_arrays(
+            wavelength,
+            amax
+        )
+
+        if np.any(wavelength <= 0):
+            raise ValueError(
+                "wavelength must be positive"
+            )
+
+        if np.any(amax <= 0):
+            raise ValueError(
+                "amax must be positive"
+            )
+
+        if (
+            np.any(wavelength < self._wavelength_min)
+            or
+            np.any(wavelength > self._wavelength_max)
+        ):
+            raise ValueError(
+                "wavelength lies outside the "
+                "Birnstiel2018 opacity table"
+            )
+
+        if (
+            np.any(amax < self._amax_min)
+            or
+            np.any(amax > self._amax_max)
+        ):
+            raise ValueError(
+                "amax lies outside the "
+                "Birnstiel2018 opacity table"
+            )
+
+        points = np.column_stack(
+            (
+                np.log(wavelength.ravel()),
+                np.log(amax.ravel())
+            )
+        )
+
+        opacity = np.exp(
+            interpolator(points)
+        )
+
+        opacity = opacity.reshape(
+            wavelength.shape
+        )
+
+        if opacity.ndim == 0:
+            return float(opacity)
+
+        return opacity
+
+
+    def absorption(self, wavelength, amax):
+        """Return absorption opacity in cm^2 g^-1 of dust."""
+
+        return self._evaluate(
+            self._kappa_abs,
+            wavelength,
+            amax
+        )
+
+
+    def scattering(self, wavelength, amax):
+        """Return scattering opacity in cm^2 g^-1 of dust."""
+
+        return self._evaluate(
+            self._kappa_sca,
+            wavelength,
+            amax
+        )
+
+
+    def __call__(self, wavelength, amax):
+        """Return absorption opacity.
+
+        Calling the object directly is equivalent to calling
+        absorption().
+        """
+
+        return self.absorption(
+            wavelength,
+            amax
+        )
 
 if __name__ == "__main__":
     import matplotlib.pyplot as plt
