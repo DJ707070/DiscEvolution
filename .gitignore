@@ -17,3 +17,39 @@ Figs/
 BACKUP
 *.pkl
 .specstory
+
+
+# === SACHDEVA RESEARCH OUTPUTS ===
+
+# Python environments and caches
+/.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Local backup files
+*.py.bak
+*.bak
+
+# Large numerical output
+*.h5
+*.hdf5
+
+# Legacy simulation output directories
+/example/StartHere/output_*/
+/example/StartHere/figures_*/
+/figures_*/
+
+# Stellar-mass experiment outputs
+/example/StartHere/experiments/*/mstar*/output/
+/example/StartHere/experiments/*/mstar*/logs/
+/example/StartHere/experiments/*/mstar*/figures*/
+
+# Root-level temporary figures and logs
+/example/StartHere/*.png
+/example/StartHere/*.log
+
+# Local editor and OS files
+.DS_Store
+
+# === END SACHDEVA RESEARCH OUTPUTS ===
