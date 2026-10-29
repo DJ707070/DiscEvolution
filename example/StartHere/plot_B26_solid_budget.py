@@ -8,7 +8,7 @@ from DiscEvolution.constants import AU, Msun
 
 
 fname = max(
-    glob.glob("output_B26_full/*.h5"),
+    glob.glob("output_Sachdeva_v2_baseline/*.h5"),
     key=os.path.getmtime
 )
 
@@ -74,12 +74,11 @@ M_other = (
     M_initial
     - M_dust_peb
     - M_plan
-    - M_core_accreted
 )
-
+M_other[np.abs(M_other) < 1e-15] = 0.0
 print(
     "time [Myr]   dust+peb      planetesimals   "
-    "planet cores    remainder"
+    "core accreted    remainder"
 )
 print("-" * 78)
 
@@ -88,7 +87,7 @@ for i in range(len(time_snap)):
         f"{time_snap[i]:8.3f}   "
         f"{M_dust_peb[i]:.6e}   "
         f"{M_plan[i]:.6e}   "
-        f"{M_core_snap[i]:.6e}   "
+        f"{M_core_accreted[i]:.6e}   "
         f"{M_other[i]:.6e}"
     )
 
@@ -115,9 +114,9 @@ plt.semilogy(
 
 plt.semilogy(
     time_snap,
-    M_core_snap,
+    M_core_accreted,
     marker="o",
-    label="Planet cores"
+    label="Core Mass Accreted"
 )
 
 positive = M_other > 0
@@ -135,11 +134,16 @@ plt.legend()
 plt.tight_layout()
 
 plt.savefig(
-    "B26_solid_budget.png",
+    "figures_Sachdeva_v2_baseline/solid_budget.png",
     dpi=200,
     bbox_inches="tight"
 )
 
 plt.close()
 
-print("\nSaved B26_solid_budget.png")
+print("\nSaved figures_Sachdeva_v2_baseline/solid_budget.png")
+print("\nFinal solid budget at 3 Myr:")
+print(f"Dust + pebbles:   {100*M_dust_peb[-1]/M_initial:.1f}%")
+print(f"Planetesimals:    {100*M_plan[-1]/M_initial:.1f}%")
+print(f"Core accreted:    {100*M_core_accreted[-1]/M_initial:.1f}%")
+print(f"Other/unaccounted:{100*M_other[-1]/M_initial:.1f}%")

@@ -1,0 +1,6 @@
+tag,Mstar_Msun,Rstar_Rsun,Teff_K,Mdisc_Msun,Mdot_Msun_per_yr,Rd_AU,psi_DW,config
+mstar0p30_mdisc0p1_mdot1e-8_rd50_psi0p01,0.30,1.24,3428,0.1,1e-8,50,0.01,/home/divjot/research/DiscEvolution/example/StartHere/experiments/stellar_mass_grid_full_v1/mstar0p30_mdisc0p1_mdot1e-8_rd50_psi0p01/config.json
+mstar0p40_mdisc0p1_mdot1e-8_rd50_psi0p01,0.40,1.37,3606,0.1,1e-8,50,0.01,/home/divjot/research/DiscEvolution/example/StartHere/experiments/stellar_mass_grid_full_v1/mstar0p40_mdisc0p1_mdot1e-8_rd50_psi0p01/config.json
+mstar0p50_mdisc0p1_mdot1e-8_rd50_psi0p01,0.50,1.48,3763,0.1,1e-8,50,0.01,/home/divjot/research/DiscEvolution/example/StartHere/experiments/stellar_mass_grid_full_v1/mstar0p50_mdisc0p1_mdot1e-8_rd50_psi0p01/config.json
+mstar0p60_mdisc0p1_mdot1e-8_rd50_psi0p01,0.60,1.57,3907,0.1,1e-8,50,0.01,/home/divjot/research/DiscEvolution/example/StartHere/experiments/stellar_mass_grid_full_v1/mstar0p60_mdisc0p1_mdot1e-8_rd50_psi0p01/config.json
+mstar0p70_mdisc0p1_mdot1e-8_rd50_psi0p01,0.70,1.66,4034,0.1,1e-8,50,0.01,/home/divjot/research/DiscEvolution/example/StartHere/experiments/stellar_mass_grid_full_v1/mstar0p70_mdisc0p1_mdot1e-8_rd50_psi0p01/config.json
