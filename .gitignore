@@ -53,3 +53,16 @@ __pycache__/
 .DS_Store
 
 # === END SACHDEVA RESEARCH OUTPUTS ===
+
+# === EXPERIMENT RUNTIME ARTIFACTS ===
+
+# Generated experiment logs, locks and status records
+/example/StartHere/experiments/**/*.log
+/example/StartHere/experiments/**/launcher.lock
+/example/StartHere/experiments/**/status.txt
+
+# Local backup and duplicate experiment archive
+/example/StartHere/decompose_mobile_mass_recovery.py.before_closure_fix
+/example/StartHere/fullphysics_20planets_grid_bundle.zip
+
+# === END EXPERIMENT RUNTIME ARTIFACTS ===

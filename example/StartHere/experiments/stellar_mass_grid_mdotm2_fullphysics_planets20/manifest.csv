@@ -1,0 +1,6 @@
+Mstar_Msun,Mdisc_Msun,Rd_AU,Mdot0_Msun_per_yr,Rstar_Rsun,Teff_K,nr,t_final_yr,n_seed_locations,run_directory
+0.3,0.009,15.0,9e-10,1.24,3428.0,1000,3000000.0,20,experiments/stellar_mass_grid_mdotm2_fullphysics_planets20/mstar0p30_mdisc0p009_rd15_rin0p05593
+0.4,0.016000000000000004,20.0,1.6000000000000003e-09,1.37,3606.0,1000,3000000.0,20,experiments/stellar_mass_grid_mdotm2_fullphysics_planets20/mstar0p40_mdisc0p016_rd20_rin0p06177
+0.5,0.025,25.0,2.5e-09,1.48,3763.0,1000,3000000.0,20,experiments/stellar_mass_grid_mdotm2_fullphysics_planets20/mstar0p50_mdisc0p025_rd25_rin0p06671
+0.6,0.036,30.0,3.6e-09,1.57,3907.0,1000,3000000.0,20,experiments/stellar_mass_grid_mdotm2_fullphysics_planets20/mstar0p60_mdisc0p036_rd30_rin0p07087
+0.7,0.048999999999999995,35.0,4.899999999999999e-09,1.66,4034.0,1000,3000000.0,20,experiments/stellar_mass_grid_mdotm2_fullphysics_planets20/mstar0p70_mdisc0p049_rd35_rin0p07484

@@ -1,0 +1,63 @@
+
+DIRECT-ANNULUS ONE-PLANET COUNTERFACTUAL
+
+Each sampled pebble-accretion mass increment
+is assigned directly to the numerical annulus
+containing the planet's orbital midpoint.
+
+NO GAUSSIAN KERNEL.
+NO SMOOTHING.
+NO REDISTRIBUTION TO NEIGHBOURING ANNULI.
+
+Planet IDs are matched to initial orbital
+radii from the simulation configuration.
+
+Every radius-sweep plot uses the INITIAL radius.
+
+Only pebble-core plus pebble-envelope accretion
+is subtracted from the pebble reservoir.
+
+Initial embryo mass, planetesimal accretion
+and gas accretion are not subtracted from pebbles.
+
+Each planet is treated independently.
+Every corrected profile starts from the
+same original disc snapshot.
+
+Cumulative demand is capped by the pebble
+mass available in each annulus at that snapshot.
+
+Material accreted outside the saved radial grid
+is counted as unmet demand.
+
+Accretion histories use sampled rates, rather
+than exact per-step cumulative mass counters.
+
+The planetesimal growth diagnostic uses the
+maximum of in-situ and migration-assisted rates,
+not their sum.
+
+This is snapshot postprocessing, NOT a
+self-consistent evolutionary calculation.
+
+The background simulation contains all 20
+planets and may include embryo-stirring effects.
+
+Temperature, gas, small dust and grain sizes
+are held unchanged when pebbles are removed.
+
+Fixed observer parameters:
+Tobs = 20 K
+kappa_1.3mm = 0.973209 cm2/g
+beta = 1.969134
+
+Physical emission uses DSHARP absorption opacity
+and finite optical depth.
+
+Direct single-annulus assignment is sensitive
+to radial-grid resolution and the sampling of
+rapidly migrating planets.
+
+Check the mass feasibility figure and the
+annulus-by-annulus CSV before interpreting
+the corrected recovery physically.
