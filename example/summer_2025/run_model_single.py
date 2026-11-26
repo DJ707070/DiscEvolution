@@ -498,20 +498,22 @@ def run_model(config):
         X_solar = SimpleCOAtomAbund(N_cell) # data array containing abundances of atoms
         X_solar.set_solar_abundances() # redefines abundances by multiplying with specific constants
 
-        # Iterate ice fractions to get the dust-to-gas ratio:
+        # d2g sets the metallicity: scale the atomic abundances so that the
+        # fully condensed (all ices frozen out) solid fraction equals
+        # disc_params["d2g"]. At solar abundances this limit is ~0.0102, so
+        # d2g=0.01 corresponds to ~0.98 solar metallicity. The total
+        # condensable mass is independent of T, so a single rescaling suffices.
+        if chemistry_params["assert_d2g"]:
+            chem = chemistry.equilibrium_chem(disc.T,
+                                              disc.midplane_gas_density,
+                                              disc.dust_frac.sum(0),
+                                              X_solar)
+            eps_max = (chem.ice.total_abund + chem.gas.total_abund).mean()
+            X_solar.data[:] *= disc_params["d2g"] / eps_max
+
+        # Iterate ice fractions to get the dust-to-gas ratio
+        # (dust_frac only enters the adsorption rates):
         for i in range(100):
-            if chemistry_params["assert_d2g"]:
-
-                # find the total gas and dust mass.
-                M_dust = np.trapezoid(disc.Sigma_D.sum(0), np.pi*grid.Rc**2)
-                M_gas = np.trapezoid(disc.Sigma_G, np.pi*grid.Rc**2)
-
-                # calculate a modification fraction by dividing the wanted dust fraction by the current dust fraction.
-                mod_frac = disc_params["d2g"]/(M_dust/M_gas)
-
-                # multiply modification fraction into dust fraction to assert wanted dust fraction.
-                disc.dust_frac[:] = disc.dust_frac*mod_frac
-
             dust_frac = disc.dust_frac.sum(0)
             
             # Returns MolecularIceAbund class containing SimpleCOMolAbund for gas and ice
@@ -546,12 +548,21 @@ def run_model(config):
         else:
             planets = Planets(Nchem=0)
         
+        # Planetesimal accretion (Tobin's model) has separate in-situ and
+        # migration modes. The single "planetesimal_accretion" switch turns on
+        # both; the specific keys override it if present. As before, it only
+        # operates if planetesimals are being formed.
+        pla_acc = planet_params.get("planetesimal_accretion", False) and disc._planetesimal is not None
+        pla_acc_migrate = planet_params.get("planetesimal_accretion_migrate", pla_acc) and disc._planetesimal is not None
+        pla_acc_insitu = planet_params.get("planetesimal_accretion_insitu", pla_acc) and disc._planetesimal is not None
+
         planet_model = Bitsch2015Model(
             disc, pb_gas_f=planet_params["pb_gas_f"], 
             migrate=planet_params["migrate"], 
             pebble_acc=planet_params["pebble_accretion"],
             gas_acc=planet_params["gas_accretion"],
-            planetesimal_acc=planet_params["planetesimal_accretion"],
+            planetesimal_acc_migrate=pla_acc_migrate,
+            planetesimal_acc_insitu=pla_acc_insitu,
             winds = wind_params["on"]
         )
         planet_model.set_disc(disc)
