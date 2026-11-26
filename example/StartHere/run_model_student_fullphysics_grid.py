@@ -180,40 +180,78 @@ _CHEM_MODELS = {
 }
 
 
+
 def build_chemistry(disc, chemistry_params, d2g_target, N_cell):
     """
-    Seed ice/gas abundances in equilibrium with the dust-to-gas ratio.
-    Returns (chemistry_model, Nchem). Sets disc.chem and dust_frac.
+    Seed ice/gas abundances in equilibrium with the disc.
+
+    With assert_d2g enabled, d2g_target sets the fully
+    condensed solid fraction through the elemental
+    abundances.
+
+    Returns (chemistry_model, Nchem).
+    Sets disc.chem and dust_frac.
     """
+
     if not chemistry_params["on"]:
         disc.chem = None
         return None, 0
 
     try:
-        chemistry = _CHEM_MODELS[chemistry_params["chem_model"]]()
-    except KeyError:
-        raise ValueError("Valid chemistry model not selected. Choose "
-                         "Simple, Equilibrium, Equilibrium_Fixed, or TimeDep")
+        chemistry = _CHEM_MODELS[
+            chemistry_params["chem_model"]
+        ]()
 
-    X_solar = SimpleCOAtomAbund(N_cell)     # solar atoms-per-H, same in every cell
+    except KeyError:
+        raise ValueError(
+            "Valid chemistry model not selected. Choose "
+            "Simple, Equilibrium, Equilibrium_Fixed, or TimeDep"
+        )
+
+    X_solar = SimpleCOAtomAbund(N_cell)
     X_solar.set_solar_abundances()
 
-    # Ice fraction and dust-to-gas ratio depend on each other, so iterate.
-    chem = None
-    for _ in range(100):
-        if chemistry_params["assert_d2g"]:
-            # Force the *total* dust-to-gas ratio to match disc.d2g exactly.
-            M_dust = np.trapezoid(disc.Sigma_D.sum(0), np.pi * disc.grid.Rc ** 2)
-            M_gas = np.trapezoid(disc.Sigma_G, np.pi * disc.grid.Rc ** 2)
-            disc.dust_frac[:] = disc.dust_frac * (d2g_target / (M_dust / M_gas))
+    # Upstream metallicity correction (commit 726d792).
+    # Scale elemental abundances rather than dust fractions.
+    if chemistry_params["assert_d2g"]:
 
-        chem = chemistry.equilibrium_chem(disc.T, disc.midplane_gas_density,
-                                          disc.dust_frac.sum(0), X_solar)
-        disc.initialize_dust_density(chem.ice.total_abund)
+        chem = chemistry.equilibrium_chem(
+            disc.T,
+            disc.midplane_gas_density,
+            disc.dust_frac.sum(0),
+            X_solar
+        )
+
+        eps_max = (
+            chem.ice.total_abund
+            + chem.gas.total_abund
+        ).mean()
+
+        X_solar.data[:] *= d2g_target / eps_max
+
+    # Iterate to establish consistency between the
+    # condensed material and dust-dependent adsorption.
+    chem = None
+
+    for _ in range(100):
+
+        chem = chemistry.equilibrium_chem(
+            disc.T,
+            disc.midplane_gas_density,
+            disc.dust_frac.sum(0),
+            X_solar
+        )
+
+        disc.initialize_dust_density(
+            chem.ice.total_abund
+        )
 
     disc.chem = chem
+
     disc.update_ices(disc.chem.ice)
+
     return chemistry, disc.chem.ice.data.shape[0]
+
 
 
 # ============================================================================
