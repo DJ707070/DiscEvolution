@@ -286,16 +286,18 @@ class PebbleAccretion(object):
         M_t = (1/3.)**0.5 * (eta*v_k)**3 / (G * Om_k) * Msun / Mearth
         return M_t
     
-    def Mdot_Hill(self, Rp, Mp):
+    def Mdot_Hill(self, Rp, Mp, return_radius=False):
         """
         Compute the pebble accretion rate in the Hill regime, according to  Morbidelli+ (2015).
         
         args:
             Rp : heliocentric radius of planet, AU
             Mp : mass of planet, M_earth
+            return_radius : if True, also return the effective capture radius
 
         returns:
             Mdot (ndarray): Mass accretion rate of pebbles in Hill regime for each planet.
+            R_capt (ndarray): Effective capture radius in AU, if return_radius is True.
         """
 
         # Cache local varibales
@@ -319,10 +321,13 @@ class PebbleAccretion(object):
         # 3D correction for Hp >~ r_H:
         # Replaces Sigma_p -> np.pi * rho_pltsml * r_eff
         Mdot *= np.minimum(1, r_eff *(np.pi/8)**0.5 / Hp)
+        if return_radius:
+            R_capt = np.minimum(rH, r_eff)
+            return Mdot, R_capt
 
         return Mdot
     
-    def Mdot_Bondi(self, Rp, Mp, epsilon):
+    def Mdot_Bondi(self, Rp, Mp, epsilon, return_radius=False):
         """
         Compute the pebble accretion rate in the Bondi regime, according to Lambretchs and Johansen (2012).
         
@@ -330,9 +335,11 @@ class PebbleAccretion(object):
             Rp : heliocentric radius of planet, AU
             Mp : mass of planet, M_earth
             epsilon : approximate power law scaling of pressure with radius
+            return_radius : if True, also return the effective capture radius
 
         returns:
             Mdot (ndarray): Mass accretion rate of pebbles in Bondi regime for each planet.
+            R_capt (ndarray): Effective capture radius in AU, if return_radius is True.
         """
 
         # Cache local varibales
@@ -363,19 +370,23 @@ class PebbleAccretion(object):
         Mdot = np.where(Mp < M_3D_to_2D,
             np.pi * rho_peb * r_d**2 * delta_v,
             2 * r_d * Sig_p * delta_v)
+        if return_radius:
+            return np.array(Mdot), np.array(r_d)
 
         return np.array(Mdot)
 
-    def computeMdot(self, Rp, Mp):
+    def computeMdot(self, Rp, Mp, return_radius=False):
         """
         Calculate the pebble accretion rate.
     
         args:
              Rp : radius of planet in AU
              Mp : mass of planet in M_earth
+             return_radius : if True, also return the effective capture radius in AU
 
         returns:
             Mdot (ndarray): Mass accretion rate of pebbles for each planet.
+            R_capt (ndarray): Effective capture radius in AU, if return_radius is True.
         """
 
         disc = self._disc
@@ -388,11 +399,41 @@ class PebbleAccretion(object):
 
         M_transition = self.M_transition(Rp, epsilon)
 
-        # compute mass accretion rate based on Bondi or Hill regime
-        Mdot = np.where(Mp < (M_transition/(8 * St)), self.Mdot_Bondi(Rp, Mp, epsilon), self.Mdot_Hill(Rp, Mp))
+        use_bondi = Mp < (M_transition / (8 * St))
 
-        # Mdot=0 if planet mass is above pebble isolation mass
-        return np.array(Mdot) * (Mp < self.M_iso(Rp))
+        if return_radius:
+
+            Mdot_B, R_capt_B = self.Mdot_Bondi(
+                Rp, Mp, epsilon, return_radius=True
+            )
+
+            Mdot_H, R_capt_H = self.Mdot_Hill(
+                Rp, Mp, return_radius=True
+            )
+
+            Mdot = np.where(
+                use_bondi, Mdot_B, Mdot_H
+            )
+
+            R_capt = np.where(
+                use_bondi, R_capt_B, R_capt_H
+            )
+
+        else:
+
+            Mdot = np.where(
+                use_bondi,
+                self.Mdot_Bondi(Rp, Mp, epsilon),
+                self.Mdot_Hill(Rp, Mp)
+            )
+
+
+        Mdot = np.array(Mdot) * (Mp < self.M_iso(Rp))
+
+        if return_radius:
+            return Mdot, R_capt
+
+        return Mdot
 
     def __call__(self, planets):
         """Compute pebble accretion rate"""
