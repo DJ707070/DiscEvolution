@@ -1746,7 +1746,7 @@ class Bitsch2015Model(object):
             "Mcdot": Mcdot,
             "Medot": Medot}
 
-    def integrate(self, dt, planets):
+    def integrate(self, dt, planets, track_solid_accretion=False):
         """
         Update the planet masses and radii.
 
@@ -1763,6 +1763,11 @@ class Bitsch2015Model(object):
         chem = planets.chem
 
         N = planets.N
+        # Number of chemical species per planet.
+        Nspec = planets.X_core.shape[0] if chem else 0
+
+        # Size of the original planetary ODE state.
+        state_size = (3 + 2*Nspec) * N
 
         def f_integ(_, y):
             R_p    = y[   :  N]
@@ -1771,7 +1776,6 @@ class Bitsch2015Model(object):
 
             # Extract M_Z and M_HHe for phase switch
             if chem:
-                Nspec = (len(y) - 3*N) // (2*N)
                 Chem_core = y[3*N : 3*N + Nspec*N].reshape(Nspec, N)
                 Chem_env = y[3*N + Nspec*N : 3*N + 2*Nspec*N].reshape(Nspec, N)
                 M_Z = Chem_core.sum(0) + Chem_env.sum(0)
@@ -1791,7 +1795,6 @@ class Bitsch2015Model(object):
             if chem:
                 Xs, Xg = self._compute_chem(R_p)
                 Xs_pla = self._compute_chem_planetesimal(R_p)
-                Nspec = Xs.shape[0]
 
                 Mdot_planetesimal = rates["Mdot_planetesimal_insitu"] + rates["Mdot_planetesimal_migration"]
                 f_pla = rates["f_pla"]
@@ -1800,6 +1803,11 @@ class Bitsch2015Model(object):
                 dydt[ 3       *N:(3+  Nspec)*N] = (rates["Mdot_pebble_core"] * Xs + Mdot_planetesimal * (1 - f_pla) * Xs_pla).ravel()
                 dydt[(3+Nspec)*N:(3+2*Nspec)*N] = (rates["Mdot_pebble_env"] * Xs + Mg * Xg + Mdot_planetesimal * f_pla * Xs_pla).ravel()
 
+            if track_solid_accretion:
+                #  track cumulative solid accretion for each planet for the outer disk timestep
+                dydt[state_size:state_size+N] = (rates["Mdot_pebble_core"] + rates["Mdot_pebble_env"])
+                dydt[state_size+N:state_size+2*N] = (rates["Mdot_planetesimal_insitu"])
+                dydt[state_size+2*N:state_size+3*N] = (rates["Mdot_planetesimal_migration"])
             return dydt
 
         integ = ode(f_integ).set_integrator('dopri5', rtol = 1e-5, atol = 1e-5)
@@ -1811,13 +1819,28 @@ class Bitsch2015Model(object):
 
         else:
             X0 = np.concatenate([planets.R, planets.M_core, planets.M_env])
-
+        if track_solid_accretion:
+            X0 = np.concatenate([X0, np.zeros(3*N)])
         integ.set_initial_value(X0, 0)
 
         #print(f"Before integration: R: {planets.R}, M_core: {planets.M_core}, M_env: {planets.M_env}")  # Debugging print
         integ.integrate(dt)
         #print(f"After integration: R: {integ.y[:N]}, M_core: {integ.y[N:2*N]}, M_env: {integ.y[2*N:3*N]}")  # Debugging print
+        # Do not commit a partially integrated planetary state.
+        if not integ.successful():
+            raise RuntimeError(
+                "Planetary ODE integration failed"
+            )
 
+        if not np.isclose(integ.t, dt, rtol=1e-12, atol=0):
+            raise RuntimeError(
+                "Planetary integrator did not reach requested time"
+            )
+
+        if not np.all(np.isfinite(integ.y)):
+            raise RuntimeError(
+                "Non-finite planetary ODE state"
+            )
         # Compute the fraction of the core / envelope that was accreted in solids
 
         planets.R = integ.y[:N]
@@ -1840,6 +1863,9 @@ class Bitsch2015Model(object):
 
         # Record the exact rates that produced this step, for diagnostics/output.
         self.rates = self._growth_rates(planets.R, planets.M_core, planets.M_env, M_Z, M_HHe)
+        if track_solid_accretion:
+            counters = integ.y[state_size:state_size+3*N].reshape(3, N)
+            return{'pebbles': counters[0].copy(), 'planetesimals_insitu': counters[1].copy(), 'planetesimals_migration': counters[2].copy()}
 
     def dump(self, filename, time, planets):
         """Write out the planet info"""
