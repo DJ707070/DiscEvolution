@@ -1754,7 +1754,7 @@ class Bitsch2015Model(object):
             dt      : Time to integrate for
             planets : Planets container
             track_solid_accretion : Whether to track the cumulative solid accretion for each planet over the outer disk timestep. Default = False
-            accepted_step_callback : Optional callback function that is called after each successful integration step. 
+            accepted_step_callback : Optional callback function that is called after each successful integration step.
                                         It should accept the current time and the current state of the planets as arguments.
         """
 
@@ -1821,11 +1821,11 @@ class Bitsch2015Model(object):
         if accepted_step_callback is not None:
 
             def solout(t, y):
-            
+
                 accepted_step_callback(float(t), y.copy())
-        
+
                 return 0
-        
+
             integ.set_solout(solout)
 
         if chem:
