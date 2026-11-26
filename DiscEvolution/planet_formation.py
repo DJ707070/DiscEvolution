@@ -1746,18 +1746,25 @@ class Bitsch2015Model(object):
             "Mcdot": Mcdot,
             "Medot": Medot}
 
-    def integrate(self, dt, planets, track_solid_accretion=False):
+    def integrate(self, dt, planets, track_solid_accretion=False, accepted_step_callback=None):
         """
         Update the planet masses and radii.
 
         args:
             dt      : Time to integrate for
             planets : Planets container
+            track_solid_accretion : Whether to track the cumulative solid accretion for each planet over the outer disk timestep. Default = False
+            accepted_step_callback : Optional callback function that is called after each successful integration step. 
+                                        It should accept the current time and the current state of the planets as arguments.
         """
 
         if planets.N == 0:
             return
-
+        if accepted_step_callback is not None:
+            if not track_solid_accretion:
+                raise ValueError("accepted_step_callback can only be used when track_solid_accretion is True.")
+            if not callable(accepted_step_callback):
+                raise ValueError("accepted_step_callback must be a callable function.")
         self.update()
 
         chem = planets.chem
@@ -1811,6 +1818,15 @@ class Bitsch2015Model(object):
             return dydt
 
         integ = ode(f_integ).set_integrator('dopri5', rtol = 1e-5, atol = 1e-5)
+        if accepted_step_callback is not None:
+
+            def solout(t, y):
+            
+                accepted_step_callback(float(t), y.copy())
+        
+                return 0
+        
+            integ.set_solout(solout)
 
         if chem:
             Chem_core = (planets.M_core * planets.X_core).flat
