@@ -529,7 +529,7 @@ class PlanetesimalAccretion(object):
         """
         return (1 + 0.3996 * beta) / (beta * (0.0369 + 0.048333 * beta + 0.006874 * beta ** 2))
     
-    def P_coll(self, e2, i2, Rp, Mp):
+    def P_coll(self, e2, i2, Rp, Mp, return_radius=False):
         """
         Compute the probability that the planetesimal is accreted by the embryo (Fortier et al 2012).
         
@@ -537,8 +537,11 @@ class PlanetesimalAccretion(object):
         i2: planetesimal inclination squared
         Rp: Protoplanet location (in AU)
         Mp: Protoplanet mass (in Earth masses)
+        return_radius: if True, also return the effective capture radius in AU
 
-        return: Probability that the planetesimal is accerted by the embryo
+        return:
+        Probability that the planetesimal is accerted by the embryo
+        radius of the protoplanet capture radius in AU, if return_radius is True
         """
 
         disc = self._disc
@@ -546,7 +549,8 @@ class PlanetesimalAccretion(object):
         Mstar = disc.star.M * Msun
         rH = disc.star.r_Hill(Rp, Mp * Mearth / Msun) * AU
         Rpltsml = disc.interp(Rp, disc.R_planetesimal) * AU
-        Rcore = self.R_capt(Rp, Mp) * AU
+        R_capt_AU = self.R_capt(Rp, Mp)  # in AU
+        Rcore = R_capt_AU * AU
 
         e_tilde = np.sqrt(e2) / (Mp * Mearth / (3 * Mstar)) ** (1/3)
         i_tilde = np.sqrt(i2) / (Mp * Mearth / (3 * Mstar)) ** (1/3)
@@ -555,17 +559,21 @@ class PlanetesimalAccretion(object):
         P_low = 11.3 * ((Rcore + Rpltsml) / rH) ** (1/2)
         P_med = ((Rcore + Rpltsml) ** 2 / (4 * np.pi * rH ** 2) * i_tilde) * (17.3 + 232 * rH / (Rcore + Rpltsml))
         P_high = ((Rcore + Rpltsml) ** 2 / (2 * np.pi * rH ** 2)) * (self._I_F(beta) + 6 * rH * self._I_G(beta) / ((Rcore + Rpltsml) * e_tilde ** 2))
-
-        return np.min((P_med, (P_high ** (-2) + P_low ** (-2)) ** (-1/2)), axis = 0)
+        P_coll = np.min((P_med, (P_high ** (-2) + P_low ** (-2)) ** (-1/2)), axis = 0)
+        if return_radius:
+            return P_coll, R_capt_AU
+        return P_coll
     
-    def computeMdotFortier(self, Rp, Mp):
+    def computeMdotFortier(self, Rp, Mp, return_radius=False):
         """
         Compute the planetesimal accretion rate from Fortier et al (2013) in the absence of migration.
 
         Rp: Protoplanet location (in AU)
         Mp: Protoplanet mass (in Earth masses)
+        return_radius: if True, also return the effective capture radius in AU
 
         return: Planetesimal accretion rate (Earth masses/code time unit)
+         R_capt : Capture radius in AU. Zero for planets above the planetesimal isolation mass.
         """
 
         disc = self._disc
@@ -585,7 +593,17 @@ class PlanetesimalAccretion(object):
         rH = disc.star.r_Hill(Rp_grow, Mp_grow * Mearth / Msun) * AU
 
         Mdot = np.zeros_like(Rp)
-        Mdot[filter] = Sigma_D * Omega_k * rH ** 2 * self.P_coll(e2, i2, Rp_grow, Mp_grow) / Mearth / Omega0
+        if return_radius:
+            Pcoll,R_capt_grow = self.P_coll(e2, i2, Rp_grow, Mp_grow, return_radius=True)
+            R_capt = np.zeros_like(Rp, dtype=float)
+            R_capt[filter] = R_capt_grow
+        else:
+            Pcoll = self.P_coll(e2, i2, Rp_grow, Mp_grow)
+
+        Mdot[filter] = Sigma_D * Omega_k * rH ** 2 * Pcoll / Mearth / Omega0
+
+        if return_radius:
+            return Mdot, R_capt
 
         return Mdot
     
