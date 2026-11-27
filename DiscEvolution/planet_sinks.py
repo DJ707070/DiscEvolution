@@ -234,7 +234,7 @@ class SolidSinkAccumulator:
         delta_C = (y[self.state_size:self.detail_start]- self.prev_y[self.state_size:self.detail_start])
 
         if np.any(delta_C < 0):
-            raise RuntimeError("Negative solid accretion increment")
+            raise NonMonotoneAccretionError("Negative solid accretion increment")
 
         delta_C_p, delta_C_in, delta_C_mig = delta_C
         delta_C_in_env = 0.0
@@ -1409,6 +1409,10 @@ def apply_reconstructed_state(
         disc._uf = uf_new
 
 
+class NonMonotoneAccretionError(RuntimeError):
+    """An accepted ODE step decreased a solid accretion counter."""
+
+
 def integrate_with_solid_sink(
     model,
     planets,
@@ -1477,25 +1481,98 @@ def integrate_with_solid_sink(
     # 3. Initialize spatial accumulator
     # ==========================================
 
-    acc = SolidSinkAccumulator(
-        model,
-        planets,
-        track_transfer_details=True
+    if not np.isfinite(max_step) or max_step <= 0:
+        raise ValueError("Invalid maximum planetary timestep")
+
+    initial_state = {
+        field: getattr(planets, field).copy()
+        for field in (
+            "R", "M_core", "M_env",
+            "X_core", "X_env"
+        )
+    }
+
+    # Start with the requested timestep cap.
+    # Only reduce it following a counter failure.
+
+    first_retry_cap = min(
+        max_step / 2.0,
+        0.1 * 2.0 * np.pi
     )
+
+    caps = [max_step] + [
+        first_retry_cap / (2.0**i)
+        for i in range(5)
+    ]
+
+    retry_history = []
 
     # ==========================================
     # 4. Integrate planetary evolution
     # ==========================================
 
-    counters = model.integrate(
-        dt,
-        planets,
-        track_solid_accretion=True,
-        track_transfer_details=True,
-        accepted_step_callback=acc,
-        max_step=max_step,
-        nsteps=nsteps
-    )
+    for attempt, cap in enumerate(caps):
+
+        # Every attempt starts with a new,
+        # completely empty spatial ledger.
+
+        acc = SolidSinkAccumulator(
+            model,
+            planets,
+            track_transfer_details=True
+        )
+
+        try:
+
+            counters = model.integrate(
+                dt,
+                planets,
+                track_solid_accretion=True,
+                track_transfer_details=True,
+                accepted_step_callback=acc,
+                max_step=cap,
+                nsteps=nsteps
+            )
+
+        except NonMonotoneAccretionError as error:
+
+            # The failed callback must not have
+            # changed the actual planetary state.
+
+            for field, before in initial_state.items():
+
+                np.testing.assert_array_equal(
+                    getattr(planets, field),
+                    before,
+                    err_msg=(
+                        "Planet changed during failed "
+                        "integration; retry is unsafe"
+                    )
+                )
+
+            retry_history.append({
+                "failed_max_step_yr":
+                    cap / (2.0*np.pi),
+                "reason": str(error)
+            })
+
+            if attempt == len(caps)-1:
+                raise
+
+            print(
+                "Planetary integration retry: "
+                f"{cap/(2.0*np.pi):.6g} yr -> "
+                f"{caps[attempt+1]/(2.0*np.pi):.6g} yr",
+                flush=True
+            )
+
+            continue
+
+        else:
+
+            max_step_used = cap
+
+            break
 
     # ==========================================
     # 5. Validate spatial mass accounting
@@ -1622,6 +1699,9 @@ def integrate_with_solid_sink(
         "Q_pl": acc.Q_pl,
         "Q_pl_env": acc.Q_pl_env,
         "n_steps": acc.n_steps,
+        "retry_attempts": len(retry_history),
+        "retry_history": retry_history,
+        "max_step_used": max_step_used,
         "diagnostics": acc.diagnostics,
         "max_depletion_p":
             sink["depletion_p"].max(),

@@ -703,7 +703,10 @@ def _integrate(h5f, groups, disc, grid, planets, planet_model, gas, dust, diffus
             "max_core_mass_residual_Mearth": 0.0,
             "max_env_mass_residual_Mearth": 0.0,
             "planet_substeps": 0,
-            "sink_calls": 0
+            "sink_calls": 0,
+            "retried_sink_calls": 0,
+            "retry_attempts": 0,
+            "min_successful_max_step_yr": 1.0
         }
 
         sink_group.attrs.update(sink_totals)
@@ -848,6 +851,19 @@ def _integrate(h5f, groups, disc, grid, planets, planet_model, gas, dust, diffus
 
                     sink_totals["planet_substeps"] += result["n_steps"]
                     sink_totals["sink_calls"] += 1
+
+                    sink_totals["retried_sink_calls"] += int(
+                        result["retry_attempts"] > 0
+                    )
+
+                    sink_totals["retry_attempts"] += (
+                        result["retry_attempts"]
+                    )
+
+                    sink_totals["min_successful_max_step_yr"] = min(
+                        sink_totals["min_successful_max_step_yr"],
+                        result["max_step_used"] / yr
+                    )
 
                 else:
                     planet_model.integrate(dt, planets)
