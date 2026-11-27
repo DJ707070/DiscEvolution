@@ -318,3 +318,272 @@ class SolidSinkAccumulator:
         # Store current state for the next callback.
         self.prev_t = t
         self.prev_y = y.copy()
+
+
+def subtract_solid_mass(R_edges, Sigma, Q):
+    """
+    Calculate the physical surface density remaining
+    after planetary solid accretion.
+
+    Parameters
+    ----------
+    R_edges : ndarray
+        Radial cell boundaries in AU.
+
+    Sigma : ndarray
+        Original surface density in g/cm^2.
+
+    Q : ndarray
+        Mass to remove from each cell in Earth masses.
+
+    Returns
+    -------
+    Sigma_new : ndarray
+        Updated surface density in g/cm^2.
+
+    depletion : ndarray
+        Fraction of the original cell mass removed.
+
+    The original input arrays are not modified.
+    """
+
+    R_edges = np.asarray(R_edges, dtype=float)
+    Sigma = np.asarray(Sigma, dtype=float)
+    Q = np.asarray(Q, dtype=float)
+
+    if R_edges.ndim != 1 or R_edges.size < 2:
+        raise ValueError("Invalid radial grid")
+
+    # Entire physical area of each radial cell.
+    A_cell = annulus_overlap_areas(R_edges, R_edges[0], R_edges[-1])
+
+    # Validate input arrays.
+    if Sigma.shape != A_cell.shape:
+        raise ValueError("Surface density shape mismatch")
+
+    if Q.shape != A_cell.shape:
+        raise ValueError("Mass transfer shape mismatch")
+
+    if not np.all(np.isfinite(Sigma)):
+        raise ValueError("Non-finite surface density")
+
+    if not np.all(np.isfinite(Q)):
+        raise ValueError("Non-finite mass transfer")
+
+    if np.any(Sigma < 0):
+        raise ValueError("Negative surface density")
+
+    if np.any(Q < 0):
+        raise ValueError("Negative mass transfer")
+
+    # Original physical cell masses in Earth masses.
+    M_cell = Sigma * A_cell / Mearth
+
+    if not np.all(np.isfinite(M_cell)):
+        raise RuntimeError("Non-finite cell mass")
+
+    # Check cumulative reservoir availability.
+    overdrawn = Q > M_cell
+
+    if np.any(overdrawn):
+
+        k = np.flatnonzero(overdrawn)[0]
+
+        raise RuntimeError(
+            f"Insufficient solid mass in cell {k}: "
+            f"requested={Q[k]:.12e} Mearth, "
+            f"available={M_cell[k]:.12e} Mearth")
+
+    # Calculate cumulative depletion.
+    depletion = np.divide(Q, M_cell, out=np.zeros_like(Q), where=M_cell > 0)
+
+    # Remaining physical masses.
+    M_remaining = M_cell - Q
+
+    # Preserve untouched cells exactly.
+    Sigma_new = Sigma.copy()
+
+    active = Q > 0
+
+    Sigma_new[active] = (M_remaining[active]* Mearth/ A_cell[active])
+
+    if not np.all(np.isfinite(Sigma_new)):
+        raise RuntimeError("Non-finite updated density")
+
+    if np.any(Sigma_new < 0):
+        raise RuntimeError("Negative updated density")
+
+    return Sigma_new, depletion
+
+
+def reconstruct_solid_state(
+    R_edges, Sigma, eps, fm, Q_p, Q_pl
+):
+    """
+    Reconstruct the bulk disc state after planetary
+    pebble and planetesimal accretion.
+
+    Sigma : total mixture surface density
+    eps   : solid mass fraction array
+    fm    : pebble fraction of mobile solids
+    Q_p   : pebble mass removal in Earth masses
+    Q_pl  : planetesimal mass removal in Earth masses
+
+    Returns updated arrays without modifying inputs.
+    Chemical inventories are not updated here.
+    """
+
+    Sigma = np.asarray(Sigma, dtype=float)
+    eps = np.asarray(eps, dtype=float)
+    fm = np.asarray(fm, dtype=float)
+
+    Q_p = np.asarray(Q_p, dtype=float)
+    Q_pl = np.asarray(Q_pl, dtype=float)
+
+    # ==========================================
+    # 1. Validate original disc representation
+    # ==========================================
+
+    if Sigma.ndim != 1:
+        raise ValueError("Invalid total density shape")
+
+    Ncells = Sigma.size
+
+    if (
+        eps.ndim != 2
+        or eps.shape[0] not in (2, 3)
+        or eps.shape[1] != Ncells
+    ):
+        raise ValueError("Invalid solid fraction shape")
+
+    if fm.shape != Sigma.shape:
+        raise ValueError("Invalid fm shape")
+
+    for arr in (Sigma, eps, fm):
+
+        if not np.all(np.isfinite(arr)):
+            raise ValueError("Non-finite disc state")
+
+        if np.any(arr < 0):
+            raise ValueError("Negative disc state")
+
+    if np.any(eps.sum(axis=0) > 1):
+        raise ValueError("Solid fractions exceed unity")
+
+    if np.any(fm > 1):
+        raise ValueError("Invalid pebble mass fraction")
+
+    # ==========================================
+    # 2. Recover physical surface densities
+    # ==========================================
+
+    Sigma_D = Sigma * eps
+
+    Sigma_G = Sigma * (1.0 - eps.sum(axis=0))
+
+    Sigma_D_new = Sigma_D.copy()
+
+    # ==========================================
+    # 3. Subtract accreted pebbles
+    # ==========================================
+
+    Sigma_D_new[1], depletion_p = (
+        subtract_solid_mass(
+            R_edges,
+            Sigma_D[1],
+            Q_p
+        )
+    )
+
+    # ==========================================
+    # 4. Subtract accreted planetesimals
+    # ==========================================
+
+    if eps.shape[0] == 3:
+
+        Sigma_D_new[2], depletion_pl = (
+            subtract_solid_mass(
+                R_edges,
+                Sigma_D[2],
+                Q_pl
+            )
+        )
+
+    else:
+
+        # No physical planetesimal reservoir.
+        _, depletion_pl = subtract_solid_mass(
+            R_edges,
+            np.zeros_like(Sigma),
+            Q_pl
+        )
+
+    # ==========================================
+    # 5. Identify affected cells
+    # ==========================================
+
+    active = (Q_p > 0) | (Q_pl > 0)
+
+    # Preserve untouched cells exactly.
+    Sigma_new = Sigma.copy()
+    eps_new = eps.copy()
+    fm_new = fm.copy()
+
+    # ==========================================
+    # 6. Reconstruct total surface density
+    # ==========================================
+
+    Sigma_new[active] = (
+        Sigma_G[active]
+        + Sigma_D_new[:, active].sum(axis=0)
+    )
+
+    # ==========================================
+    # 7. Recalculate solid mass fractions
+    # ==========================================
+
+    eps_new[:, active] = np.divide(
+        Sigma_D_new[:, active],
+        Sigma_new[active],
+        out=np.zeros_like(Sigma_D_new[:, active]),
+        where=Sigma_new[active] > 0
+    )
+
+    # ==========================================
+    # 8. Recalculate mobile-solid partition
+    # ==========================================
+
+    mobile_new = (
+        Sigma_D_new[0] + Sigma_D_new[1]
+    )
+
+    fm_new[active] = np.divide(
+        Sigma_D_new[1, active],
+        mobile_new[active],
+        out=np.zeros_like(mobile_new[active]),
+        where=mobile_new[active] > 0
+    )
+
+    # ==========================================
+    # 9. Validate reconstructed state
+    # ==========================================
+
+    for arr in (Sigma_new, eps_new, fm_new):
+
+        if not np.all(np.isfinite(arr)):
+            raise RuntimeError(
+                "Non-finite reconstructed state"
+            )
+
+        if np.any(arr < 0):
+            raise RuntimeError(
+                "Negative reconstructed state"
+            )
+
+    return {
+        "Sigma": Sigma_new,
+        "eps": eps_new,
+        "fm": fm_new,
+        "depletion_p": depletion_p,
+        "depletion_pl": depletion_pl
+    }
