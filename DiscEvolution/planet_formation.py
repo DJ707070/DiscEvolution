@@ -1746,7 +1746,7 @@ class Bitsch2015Model(object):
             "Mcdot": Mcdot,
             "Medot": Medot}
 
-    def integrate(self, dt, planets, track_solid_accretion=False, accepted_step_callback=None):
+    def integrate(self, dt, planets, track_solid_accretion=False, accepted_step_callback=None, max_step = 0.0,nsteps=500 ):
         """
         Update the planet masses and radii.
 
@@ -1817,7 +1817,7 @@ class Bitsch2015Model(object):
                 dydt[state_size+2*N:state_size+3*N] = (rates["Mdot_planetesimal_migration"])
             return dydt
 
-        integ = ode(f_integ).set_integrator('dopri5', rtol = 1e-5, atol = 1e-5)
+        integ = ode(f_integ).set_integrator('dopri5', rtol = 1e-5, atol = 1e-5, max_step = max_step, nsteps=nsteps)
         if accepted_step_callback is not None:
 
             def solout(t, y):
