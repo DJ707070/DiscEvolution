@@ -81,6 +81,7 @@ from DiscEvolution.viscous_evolution import ViscousEvolutionFV, HybridWindModel
 from DiscEvolution.dust import DustGrowthTwoPop, SingleFluidDrift, PlanetesimalFormation
 from DiscEvolution.diffusion import TracerDiffusion
 from DiscEvolution.planet_formation import Planets, Bitsch2015Model
+from DiscEvolution.planet_sinks import integrate_with_solid_sink
 from DiscEvolution.chemistry import (
     SimpleCOChemOberg, EquilibriumCOChemOberg, TimeDepCOChemOberg, SimpleCOAtomAbund,
 )
@@ -368,6 +369,9 @@ def output_filename(config):
     disc_params = config['disc']
     wind_params = config['winds']
     run_name = sim_params.get('run_name', 'run')
+
+    if config["planets"].get("solid_sink", False):
+        run_name += "_solid_sink"
     return (f"{run_name}_psi{wind_params['psi_DW']}_Mdot{disc_params['Mdot']:.1e}"
             f"_M{disc_params['M']:.1e}_Rd{disc_params['Rd']:.1e}.h5")
 
@@ -417,6 +421,13 @@ def create_output_file(outfile, grid, config, Nchem, alpha_SS):
 
     h5f = h5py.File(outfile, "w")
     h5f.attrs["alpha_SS"] = float(alpha_SS)
+
+    h5f.attrs["solid_sink"] = bool(
+        planet_params.get("solid_sink", False)
+    )
+
+    if h5f.attrs["solid_sink"]:
+        h5f.attrs["planet_max_step_yr"] = 1.0
 
     # ---- scalar time series ----
     for name in ["t", "disk_Mdot_star", "disk_Mass", "Tc", "Sigc"]:
@@ -555,6 +566,36 @@ def run_model(config, cli_output_dir=None):
     planetesimal_params = config['planetesimal']
     wind_params = config['winds']
 
+    solid_sink = planet_params.get("solid_sink", False)
+
+    if not isinstance(solid_sink, bool):
+        raise ValueError("solid_sink must be a boolean")
+
+    if solid_sink:
+
+        if not planet_params["include_planets"]:
+            raise ValueError(
+                "Solid sink requires planets"
+            )
+
+        if not chemistry_params["on"]:
+            raise ValueError(
+                "Solid sink currently requires chemistry"
+            )
+
+        for key in ("Rp", "Mp", "implant_time"):
+            if len(planet_params[key]) != 1:
+                raise ValueError(
+                    "Solid sink requires exactly one "
+                    "configured planet per simulation"
+                )
+
+        if planet_params["implant_time"][0] != 0:
+            raise ValueError(
+                "Use implant_time=[0] for coupled runs "
+                "until delayed insertion is validated"
+            )
+
     # ---- 0. skip immediately if this exact run already finished ----
     output_dir = cli_output_dir or os.environ.get(
         'DISCEVOLUTION_OUTPUT', sim_params.get('output_dir', './output'))
@@ -646,6 +687,27 @@ def _integrate(h5f, groups, disc, grid, planets, planet_model, gas, dust, diffus
     planetesimal_params = config['planetesimal']
     have_planets = planet_params['include_planets']
 
+    solid_sink = planet_params.get("solid_sink", False)
+
+    if solid_sink:
+
+        sink_group = h5f.create_group("solid_sink")
+
+        sink_totals = {
+            "pebbles_removed_Mearth": 0.0,
+            "planetesimals_removed_Mearth": 0.0,
+            "planetesimals_to_env_Mearth": 0.0,
+            "gas_accreted_Mearth": 0.0,
+            "max_pebble_depletion": 0.0,
+            "max_planetesimal_depletion": 0.0,
+            "max_core_mass_residual_Mearth": 0.0,
+            "max_env_mass_residual_Mearth": 0.0,
+            "planet_substeps": 0,
+            "sink_calls": 0
+        }
+
+        sink_group.attrs.update(sink_totals)
+
     # ---- t = 0 writes (scalars + per-planet always; disc profile only if
     #      0.0 is not itself a requested snapshot, else the loop writes it) ----
     disk_Mdot = _disc_star_mdot(disc)
@@ -727,7 +789,68 @@ def _integrate(h5f, groups, disc, grid, planets, planet_model, gas, dust, diffus
 
             # --- planet growth/migration ---
             if have_planets:
-                planet_model.integrate(dt, planets)
+
+                if solid_sink and planets.N > 0:
+
+                    try:
+                        result = integrate_with_solid_sink(
+                            planet_model,
+                            planets,
+                            dt,
+                            max_step=yr
+                        )
+
+                    except Exception:
+                        print(
+                            f"Solid sink failed at "
+                            f"outer step {n}, "
+                            f"t={t/yr:.12g} yr, "
+                            f"dt={dt/yr:.12g} yr",
+                            flush=True
+                        )
+                        raise
+
+                    sink_totals["pebbles_removed_Mearth"] += (
+                        result["Q_p"].sum()
+                    )
+
+                    sink_totals["planetesimals_removed_Mearth"] += (
+                        result["Q_pl"].sum()
+                    )
+
+                    sink_totals["planetesimals_to_env_Mearth"] += (
+                        result["Q_pl_env"].sum()
+                    )
+
+                    sink_totals["gas_accreted_Mearth"] += (
+                        result["counters"]["gas"][0]
+                    )
+
+                    sink_totals["max_pebble_depletion"] = max(
+                        sink_totals["max_pebble_depletion"],
+                        result["max_depletion_p"]
+                    )
+
+                    sink_totals["max_planetesimal_depletion"] = max(
+                        sink_totals["max_planetesimal_depletion"],
+                        result["max_depletion_pl"]
+                    )
+
+                    sink_totals["max_core_mass_residual_Mearth"] = max(
+                        sink_totals["max_core_mass_residual_Mearth"],
+                        abs(result["core_mass_residual"])
+                    )
+
+                    sink_totals["max_env_mass_residual_Mearth"] = max(
+                        sink_totals["max_env_mass_residual_Mearth"],
+                        abs(result["env_mass_residual"])
+                    )
+
+                    sink_totals["planet_substeps"] += result["n_steps"]
+                    sink_totals["sink_calls"] += 1
+
+                else:
+                    planet_model.integrate(dt, planets)
 
             disc.update(dt)
             t += dt
@@ -750,6 +873,11 @@ def _integrate(h5f, groups, disc, grid, planets, planet_model, gas, dust, diffus
 
         # --- full disc-profile row once per requested snapshot time ---
         write_disc_snapshot(h5f, disc, t, planetesimal_params)
+
+        if solid_sink:
+            sink_group.attrs.update(sink_totals)
+            sink_group.attrs["time_yr"] = t / yr
+
         h5f.flush()
 
     if have_planets and planets.N > 0:
