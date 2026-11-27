@@ -1407,3 +1407,230 @@ def apply_reconstructed_state(
 
     if np.any(active):
         disc._uf = uf_new
+
+
+def integrate_with_solid_sink(
+    model,
+    planets,
+    dt,
+    max_step=2.0*np.pi,
+    nsteps=10000
+):
+    """
+    Integrate one planetary outer timestep with
+    conservative solid mass and chemical transfers.
+
+    dt and max_step are in DiscEvolution code units.
+    Default maximum internal timestep = 1 year.
+
+    Currently supports one planet and chemistry-
+    enabled discs.
+
+    The disc remains frozen during the planetary ODE.
+    Solid transfers are applied after integration.
+
+    Gas accretion is tracked but not removed
+    from the disc.
+
+    Returns integrated counters and diagnostics.
+    """
+
+    # ==========================================
+    # 1. Validate configuration
+    # ==========================================
+
+    if planets.N == 0:
+        return None
+
+    if planets.N != 1:
+        raise ValueError(
+            "Conservative sink requires one planet"
+        )
+
+    disc = model._disc
+
+    if not planets.chem or not disc.chem:
+        raise ValueError(
+            "Conservative sink currently "
+            "requires chemistry"
+        )
+
+    if not np.isfinite(dt) or dt <= 0:
+        raise ValueError("Invalid outer timestep")
+
+    # ==========================================
+    # 2. Save initial planetary inventories
+    # ==========================================
+
+    Mc_before = float(planets.M_core[0])
+    Me_before = float(planets.M_env[0])
+
+    core_before = (
+        planets.X_core[:, 0] * Mc_before
+    ).copy()
+
+    env_before = (
+        planets.X_env[:, 0] * Me_before
+    ).copy()
+
+    # ==========================================
+    # 3. Initialize spatial accumulator
+    # ==========================================
+
+    acc = SolidSinkAccumulator(
+        model,
+        planets,
+        track_transfer_details=True
+    )
+
+    # ==========================================
+    # 4. Integrate planetary evolution
+    # ==========================================
+
+    counters = model.integrate(
+        dt,
+        planets,
+        track_solid_accretion=True,
+        track_transfer_details=True,
+        accepted_step_callback=acc,
+        max_step=max_step,
+        nsteps=nsteps
+    )
+
+    # ==========================================
+    # 5. Validate spatial mass accounting
+    # ==========================================
+
+    C_p = counters["pebbles"][0]
+
+    C_pl = (
+        counters["planetesimals_insitu"][0]
+        + counters["planetesimals_migration"][0]
+    )
+
+    C_pl_env = (
+        counters["planetesimals_insitu_env"][0]
+        + counters["planetesimals_migration_env"][0]
+    )
+
+    C_g = counters["gas"][0]
+
+    np.testing.assert_allclose(
+        [acc.Q_p.sum(),
+         acc.Q_pl.sum(),
+         acc.Q_pl_env.sum()],
+        [C_p, C_pl, C_pl_env],
+        rtol=1e-12,
+        atol=1e-18
+    )
+
+    np.testing.assert_allclose(
+        acc.prev_t, dt,
+        rtol=1e-12,
+        atol=0
+    )
+
+    # ==========================================
+    # 6. Validate planetary bulk accounting
+    # ==========================================
+
+    f = model._f_gas
+
+    expected_core_gain = (
+        (1-f)*C_p + C_pl-C_pl_env
+    )
+
+    expected_env_gain = (
+        f*C_p + C_pl_env + C_g
+    )
+
+    actual_core_gain = (
+        planets.M_core[0] - Mc_before
+    )
+
+    actual_env_gain = (
+        planets.M_env[0] - Me_before
+    )
+
+    np.testing.assert_allclose(
+        [actual_core_gain, actual_env_gain],
+        [expected_core_gain, expected_env_gain],
+        rtol=1e-8,
+        atol=1e-12
+    )
+
+    # ==========================================
+    # 7. Access planetesimal chemistry
+    # ==========================================
+
+    pla_ice = None
+
+    if disc.dust_frac.shape[0] == 3:
+        pla_ice = (
+            disc._planetesimal.ice_abund.data
+        )
+
+    # ==========================================
+    # 8. Reconstruct disc
+    # ==========================================
+
+    sink = reconstruct_chemical_state(
+        disc.R_edge,
+        disc.Sigma,
+        disc.dust_frac,
+        disc._fm,
+        acc.Q_p,
+        acc.Q_pl,
+        disc.chem.ice.data,
+        disc.chem.gas.data,
+        pla_ice
+    )
+
+    # ==========================================
+    # 9. Reconstruct planetary chemistry
+    # ==========================================
+
+    corrected = reconstruct_planetary_chemistry(
+        core_before,
+        env_before,
+        planets.M_core[0],
+        planets.M_env[0],
+        sink,
+        acc.Q_pl_env,
+        f,
+        counters["gas_species"][:, 0]
+    )
+
+    # ==========================================
+    # 10. Apply conservative transfers
+    # ==========================================
+
+    apply_reconstructed_state(
+        disc,
+        planets,
+        sink,
+        corrected
+    )
+
+    # ==========================================
+    # 11. Return numerical diagnostics
+    # ==========================================
+
+    return {
+        "counters": counters,
+        "Q_p": acc.Q_p,
+        "Q_pl": acc.Q_pl,
+        "Q_pl_env": acc.Q_pl_env,
+        "n_steps": acc.n_steps,
+        "diagnostics": acc.diagnostics,
+        "max_depletion_p":
+            sink["depletion_p"].max(),
+        "max_depletion_pl":
+            sink["depletion_pl"].max(),
+        "solid_mass_removed":
+            acc.Q_p.sum() + acc.Q_pl.sum(),
+        "core_mass_residual":
+            actual_core_gain-expected_core_gain,
+        "env_mass_residual":
+            actual_env_gain-expected_env_gain
+    }
