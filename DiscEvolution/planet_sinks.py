@@ -137,7 +137,7 @@ class SolidSinkAccumulator:
     Q_p and Q_pl are measured in earth masses
     Disc is not modified
     """
-    def __init__(self,model,planets):
+    def __init__(self,model,planets, track_transfer_details=False):
         if planets.N != 1:
             raise ValueError("SolidSinkAccumulator currently supports only one planet per simulation.")
         self.model = model
@@ -146,6 +146,19 @@ class SolidSinkAccumulator:
         self.R_edges = disc.R_edge.copy()
         self.Sigma_p = disc.Sigma_D[1].copy()  # Pebbles
         self.state_size = 3 + 2*self.Nspec
+        self.track_transfer_details = track_transfer_details
+
+        if track_transfer_details and not planets.chem:
+            raise ValueError(
+                "Detailed transfers require planetary chemistry"
+            )
+
+        self.detail_start = self.state_size + 3
+
+        self.expected_state_size = self.detail_start
+
+        if track_transfer_details:
+            self.expected_state_size += 3 + self.Nspec
         if disc.Sigma_D.shape[0] > 2:
             self.Sigma_pl = disc.Sigma_D[2].copy()  # Planetesimals
         else:
@@ -154,6 +167,7 @@ class SolidSinkAccumulator:
         #accumulated mass transfer arrays
         self.Q_p = np.zeros(disc.Ncells)  # Pebbles
         self.Q_pl = np.zeros(disc.Ncells)  # Planetesimals
+        self.Q_pl_env = np.zeros(disc.Ncells) #planetesimals accreted by envelope
 
         self.prev_t = None
         self.prev_y = None
@@ -199,7 +213,7 @@ class SolidSinkAccumulator:
     def __call__(self, t, y):
 
         # Validate the accepted state.
-        if y.shape != (self.state_size + 3,):
+        if y.shape != (self.expected_state_size,):
             raise ValueError("Unexpected ODE state shape")
 
         if not np.all(np.isfinite(y)):
@@ -217,12 +231,68 @@ class SolidSinkAccumulator:
             raise RuntimeError("Accepted times must increase")
 
         # Newly accreted mass through each channel.
-        delta_C = (y[self.state_size:]- self.prev_y[self.state_size:])
+        delta_C = (y[self.state_size:self.detail_start]- self.prev_y[self.state_size:self.detail_start])
 
         if np.any(delta_C < 0):
             raise RuntimeError("Negative solid accretion increment")
 
         delta_C_p, delta_C_in, delta_C_mig = delta_C
+        delta_C_in_env = 0.0
+        delta_C_mig_env = 0.0
+
+        if self.track_transfer_details:
+
+            j = self.detail_start
+
+            delta_env = (
+                y[j:j+2]
+                - self.prev_y[j:j+2]
+            )
+
+            delta_total = np.array([
+                delta_C_in,
+                delta_C_mig
+            ])
+
+            # Allow only floating-point-scale violations
+            # of the destination counter bounds.
+
+            scale = np.maximum(
+                np.abs(y[self.state_size+1:self.detail_start]),
+                np.abs(
+                    self.prev_y[
+                        self.state_size+1:self.detail_start
+                    ]
+                )
+            )
+
+            scale = np.maximum(
+                scale,
+                np.maximum(
+                    np.abs(y[j:j+2]),
+                    np.abs(self.prev_y[j:j+2])
+                )
+            )
+
+            tol = 64 * np.finfo(float).eps * scale
+
+            if np.any(delta_env < -tol):
+                raise RuntimeError(
+                    "Negative planetesimal envelope increment"
+                )
+
+            if np.any(delta_env > delta_total + tol):
+                raise RuntimeError(
+                    "Envelope increment exceeds total "
+                    "planetesimal accretion"
+                )
+
+            # Correct only already-validated roundoff.
+            delta_env = np.clip(
+                delta_env, 0.0, delta_total
+            )
+
+            delta_C_in_env, delta_C_mig_env = delta_env
 
         a_old = self.prev_y[0]
         a_new = y[0]
@@ -239,6 +309,7 @@ class SolidSinkAccumulator:
         # Temporary mass-transfer arrays.
         delta_Q_p = np.zeros_like(self.Q_p)
         delta_Q_pl = np.zeros_like(self.Q_pl)
+        delta_Q_pl_env = np.zeros_like(self.Q_pl_env)
 
         step_diagnostics = []
 
@@ -279,6 +350,12 @@ class SolidSinkAccumulator:
             delta_Q, diagnostics = self._allocate(delta_C_in, self.Sigma_pl, a_mid - R_src, a_mid + R_src, "planetesimals_insitu", a_old, a_new, R_src=R_src)
 
             delta_Q_pl += delta_Q
+            if self.track_transfer_details:
+
+                delta_Q_pl_env += (
+                    delta_Q
+                    * (delta_C_in_env / delta_C_in)
+                )
             step_diagnostics.append(diagnostics)
 
         # ==========================================
@@ -297,6 +374,12 @@ class SolidSinkAccumulator:
             delta_Q, diagnostics = self._allocate(delta_C_mig, self.Sigma_pl, R_lo, R_hi, "planetesimals_migration", a_old, a_new)
 
             delta_Q_pl += delta_Q
+            if self.track_transfer_details:
+
+                delta_Q_pl_env += (
+                    delta_Q
+                    * (delta_C_mig_env / delta_C_mig)
+                )
             step_diagnostics.append(diagnostics)
 
         # ==========================================
@@ -305,6 +388,7 @@ class SolidSinkAccumulator:
 
         self.Q_p += delta_Q_p
         self.Q_pl += delta_Q_pl
+        self.Q_pl_env += delta_Q_pl_env
 
         self.n_steps += 1
 
@@ -845,3 +929,277 @@ def reconstruct_chemical_state(
     })
 
     return result
+
+
+def reconstruct_planetary_chemistry(
+    core_before,
+    env_before,
+    M_core,
+    M_env,
+    sink,
+    Q_pl_env,
+    pebble_env_fraction,
+    gas_species
+):
+    """
+    Reconstruct planetary chemical inventories
+    using conservative solid mass transfers.
+
+    Currently supports one planet.
+
+    core_before, env_before:
+        Initial physical chemical masses (Mearth).
+
+    M_core, M_env:
+        Final bulk masses from the planetary ODE.
+
+    sink:
+        Result of reconstruct_chemical_state().
+
+    Q_pl_env:
+        Radial planetesimal mass transfers
+        deposited into the envelope (Mearth).
+
+    pebble_env_fraction:
+        Existing constant pebble deposition fraction.
+
+    gas_species:
+        Integrated gas chemical masses (Mearth).
+
+    Returns updated chemical masses and fractions
+    without modifying the original inputs.
+    """
+
+    core_before = np.asarray(core_before, dtype=float)
+    env_before = np.asarray(env_before, dtype=float)
+
+    gas_species = np.asarray(gas_species, dtype=float)
+
+    Q_p_species = np.asarray(
+        sink["Q_p_species"], dtype=float
+    )
+
+    Q_pl_species = np.asarray(
+        sink["Q_pl_species"], dtype=float
+    )
+
+    Q_pl_env = np.asarray(Q_pl_env, dtype=float)
+
+    M_core = float(M_core)
+    M_env = float(M_env)
+    f = float(pebble_env_fraction)
+
+    # ==========================================
+    # 1. Validate inputs
+    # ==========================================
+
+    if Q_p_species.ndim != 2:
+        raise ValueError(
+            "Invalid pebble species array"
+        )
+
+    if Q_pl_species.shape != Q_p_species.shape:
+        raise ValueError(
+            "Species transfer shape mismatch"
+        )
+
+    Nspec, Ncells = Q_p_species.shape
+
+    if Nspec == 0 or Ncells == 0:
+        raise ValueError("Empty species array")
+
+    for arr in (core_before, env_before, gas_species):
+
+        if arr.shape != (Nspec,):
+            raise ValueError(
+                "Planetary chemistry shape mismatch"
+            )
+
+    if Q_pl_env.shape != (Ncells,):
+        raise ValueError(
+            "Planetesimal envelope ledger shape mismatch"
+        )
+
+    for arr in (
+        core_before,
+        env_before,
+        gas_species,
+        Q_p_species,
+        Q_pl_species,
+        Q_pl_env
+    ):
+
+        if not np.all(np.isfinite(arr)):
+            raise ValueError(
+                "Non-finite chemical transfer"
+            )
+
+        if np.any(arr < 0):
+            raise ValueError(
+                "Negative chemical transfer"
+            )
+
+    if not np.all(np.isfinite([M_core, M_env, f])):
+        raise ValueError("Non-finite planetary state")
+
+    if M_core < 0 or M_env < 0:
+        raise ValueError("Negative planetary mass")
+
+    if not 0 <= f <= 1:
+        raise ValueError(
+            "Invalid pebble envelope fraction"
+        )
+
+    # ==========================================
+    # 2. Split pebble species between
+    #    core and envelope
+    # ==========================================
+
+    peb_species = Q_p_species.sum(axis=1)
+
+    peb_core = (1.0-f) * peb_species
+
+    peb_env = f * peb_species
+
+    # ==========================================
+    # 3. Determine planetesimal destination
+    #    fraction in each radial cell
+    # ==========================================
+
+    Q_pl = Q_pl_species.sum(axis=0)
+
+    tol = (
+        64 * np.finfo(float).eps
+        * np.maximum(Q_pl, Q_pl_env)
+    )
+
+    if np.any(Q_pl_env > Q_pl + tol):
+        raise RuntimeError(
+            "Envelope transfer exceeds total "
+            "planetesimal transfer"
+        )
+
+    # Correct only validated roundoff differences.
+
+    Q_pl_env_safe = np.minimum(Q_pl_env, Q_pl)
+
+    F_env = np.divide(
+        Q_pl_env_safe,
+        Q_pl,
+        out=np.zeros_like(Q_pl),
+        where=Q_pl > 0
+    )
+
+    # ==========================================
+    # 4. Split planetesimal chemical transfers
+    # ==========================================
+
+    pl_env_cells = Q_pl_species * F_env
+
+    pl_core_cells = (
+        Q_pl_species - pl_env_cells
+    )
+
+    pl_core = pl_core_cells.sum(axis=1)
+
+    pl_env = pl_env_cells.sum(axis=1)
+
+    # ==========================================
+    # 5. Calculate total chemical gains
+    # ==========================================
+
+    solid_core_gain = peb_core + pl_core
+
+    solid_env_gain = peb_env + pl_env
+
+    core_gain = solid_core_gain
+
+    env_gain = solid_env_gain + gas_species
+
+    # ==========================================
+    # 6. Reconstruct physical chemical masses
+    # ==========================================
+
+    core_new = core_before + core_gain
+
+    env_new = env_before + env_gain
+
+    # ==========================================
+    # 7. Validate species conservation
+    # ==========================================
+
+    expected_solid_gain = (
+        Q_p_species + Q_pl_species
+    ).sum(axis=1)
+
+    actual_solid_gain = (
+        solid_core_gain + solid_env_gain
+    )
+
+    np.testing.assert_allclose(
+        actual_solid_gain,
+        expected_solid_gain,
+        rtol=1e-12,
+        atol=0
+    )
+
+    # Chemical mass cannot exceed the
+    # physical mass of its planetary component.
+
+    for name, Z, M in (
+        ("core", core_new, M_core),
+        ("envelope", env_new, M_env)
+    ):
+
+        if not np.all(np.isfinite(Z)):
+            raise RuntimeError(
+                f"Non-finite {name} chemistry"
+            )
+
+        Z_total = Z.sum()
+
+        if not np.isfinite(Z_total):
+            raise RuntimeError(
+                f"Non-finite total {name} chemistry"
+            )
+
+        mass_tol = (
+            128 * np.finfo(float).eps
+            * max(M, Z_total)
+        )
+
+        if Z_total > M + mass_tol:
+            raise RuntimeError(
+                f"{name} chemical mass exceeds "
+                f"physical mass: {Z_total} > {M}"
+            )
+
+    # ==========================================
+    # 8. Convert chemical masses to fractions
+    # ==========================================
+
+    X_core = (
+        core_new / M_core
+        if M_core > 0
+        else np.zeros_like(core_new)
+    )
+
+    X_env = (
+        env_new / M_env
+        if M_env > 0
+        else np.zeros_like(env_new)
+    )
+
+    # ==========================================
+    # 9. Return reconstructed quantities
+    # ==========================================
+
+    return {
+        "X_core": X_core,
+        "X_env": X_env,
+        "core_species": core_new,
+        "env_species": env_new,
+        "solid_core_gain": solid_core_gain,
+        "solid_env_gain": solid_env_gain,
+        "gas_species_gain": gas_species.copy()
+    }
