@@ -1746,7 +1746,7 @@ class Bitsch2015Model(object):
             "Mcdot": Mcdot,
             "Medot": Medot}
 
-    def integrate(self, dt, planets, track_solid_accretion=False, accepted_step_callback=None, max_step = 0.0,nsteps=500 ):
+    def integrate(self, dt, planets, track_solid_accretion=False, accepted_step_callback=None, max_step = 0.0,nsteps=500, track_transfer_details=False ):
         """
         Update the planet masses and radii.
 
@@ -1756,6 +1756,7 @@ class Bitsch2015Model(object):
             track_solid_accretion : Whether to track the cumulative solid accretion for each planet over the outer disk timestep. Default = False
             accepted_step_callback : Optional callback function that is called after each successful integration step.
                                         It should accept the current time and the current state of the planets as arguments.
+            track_transfer_details : Whether to track the details of mass transfer for each planet. Default = False
         """
 
         if planets.N == 0:
@@ -1775,7 +1776,19 @@ class Bitsch2015Model(object):
 
         # Size of the original planetary ODE state.
         state_size = (3 + 2*Nspec) * N
+        if track_transfer_details:
 
+            if not track_solid_accretion:
+                raise ValueError(
+                    "Detailed transfers require solid accretion tracking"
+                )
+
+            if not chem:
+                raise ValueError(
+                    "Detailed transfers require planetary chemistry"
+                )
+
+        detail_start = state_size + 3*N
         def f_integ(_, y):
             R_p    = y[   :  N]
             M_core = np.where(y[N  :2*N] < 0, 0, y[N  :2*N])
@@ -1815,6 +1828,30 @@ class Bitsch2015Model(object):
                 dydt[state_size:state_size+N] = (rates["Mdot_pebble_core"] + rates["Mdot_pebble_env"])
                 dydt[state_size+N:state_size+2*N] = (rates["Mdot_planetesimal_insitu"])
                 dydt[state_size+2*N:state_size+3*N] = (rates["Mdot_planetesimal_migration"])
+
+            if track_transfer_details:
+
+                j = detail_start
+
+                f_pla = rates["f_pla"]
+
+                # In-situ planetesimals entering envelope.
+                dydt[j:j+N] = (
+                    rates["Mdot_planetesimal_insitu"] * f_pla
+                )
+
+                # Migration planetesimals entering envelope.
+                dydt[j+N:j+2*N] = (
+                    rates["Mdot_planetesimal_migration"] * f_pla
+                )
+
+                # Total gas accretion.
+                dydt[j+2*N:j+3*N] = rates["Mdot_gas"]
+
+                # Gas chemical species entering envelope.
+                dydt[j+3*N:j+(3+Nspec)*N] = (
+                    Mg * Xg
+                ).ravel()
             return dydt
 
         integ = ode(f_integ).set_integrator('dopri5', rtol = 1e-5, atol = 1e-5, max_step = max_step, nsteps=nsteps)
@@ -1837,6 +1874,8 @@ class Bitsch2015Model(object):
             X0 = np.concatenate([planets.R, planets.M_core, planets.M_env])
         if track_solid_accretion:
             X0 = np.concatenate([X0, np.zeros(3*N)])
+        if track_transfer_details:
+            X0 = np.concatenate([X0,np.zeros((3 + Nspec)*N)])
         integ.set_initial_value(X0, 0)
 
         #print(f"Before integration: R: {planets.R}, M_core: {planets.M_core}, M_env: {planets.M_env}")  # Debugging print
@@ -1881,8 +1920,27 @@ class Bitsch2015Model(object):
         self.rates = self._growth_rates(planets.R, planets.M_core, planets.M_env, M_Z, M_HHe)
         if track_solid_accretion:
             counters = integ.y[state_size:state_size+3*N].reshape(3, N)
-            return{'pebbles': counters[0].copy(), 'planetesimals_insitu': counters[1].copy(), 'planetesimals_migration': counters[2].copy()}
+            result = {'pebbles': counters[0].copy(), 'planetesimals_insitu': counters[1].copy(), 'planetesimals_migration': counters[2].copy()}
+            if track_transfer_details:
+                j = detail_start
+                result.update({
 
+                "planetesimals_insitu_env":
+                    integ.y[j:j+N].copy(),
+
+                "planetesimals_migration_env":
+                    integ.y[j+N:j+2*N].copy(),
+
+                "gas":
+                    integ.y[j+2*N:j+3*N].copy(),
+
+                "gas_species":
+                    integ.y[
+                        j+3*N:j+(3+Nspec)*N
+                    ].reshape(Nspec, N).copy()
+
+                })
+            return result
     def dump(self, filename, time, planets):
         """Write out the planet info"""
 
