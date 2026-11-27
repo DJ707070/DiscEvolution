@@ -1203,3 +1203,207 @@ def reconstruct_planetary_chemistry(
         "solid_env_gain": solid_env_gain,
         "gas_species_gain": gas_species.copy()
     }
+
+def apply_reconstructed_state(
+    disc, planets, sink, corrected
+):
+    """
+    Apply validated bulk and chemical reconstruction
+    results to a DustGrowthTwoPop disc and one planet.
+
+    Must be called immediately after reconstruction,
+    before any further disc or planetary evolution.
+
+    Does not advance time, alter grain sizes,
+    or recalculate planetary bulk masses.
+
+    Currently supports chemistry-enabled discs.
+    """
+
+    if planets.N != 1:
+        raise ValueError("Expected exactly one planet")
+
+    if not planets.chem or not disc.chem:
+        raise ValueError("Chemistry must be enabled")
+
+    # ==========================================
+    # 1. Verify chemical species ordering
+    # ==========================================
+
+    names = tuple(disc.chem.ice)
+
+    if tuple(disc.chem.gas) != names:
+        raise RuntimeError(
+            "Gas and ice species ordering mismatch"
+        )
+
+    # ==========================================
+    # 2. Prepare disc and planetary assignments
+    # ==========================================
+
+    # Ensure Sigma exposes writable storage,
+    # rather than returning an independent copy.
+
+    Sigma_target = disc.Sigma
+
+    if not np.shares_memory(
+        Sigma_target, disc.Sigma
+    ):
+        raise RuntimeError(
+            "Sigma does not expose live disc storage"
+        )
+
+    assignments = [
+        ("Sigma", Sigma_target, sink["Sigma"]),
+        ("eps", disc._eps, sink["eps"]),
+        ("fm", disc._fm, sink["fm"]),
+        ("ice", disc.chem.ice.data, sink["ice"]),
+        ("gas", disc.chem.gas.data, sink["gas"]),
+        (
+            "X_core",
+            planets.X_core,
+            corrected["X_core"][:, None]
+        ),
+        (
+            "X_env",
+            planets.X_env,
+            corrected["X_env"][:, None]
+        )
+    ]
+
+    # ==========================================
+    # 3. Include planetesimal chemistry
+    # ==========================================
+
+    if disc.dust_frac.shape[0] == 3:
+
+        pla = disc._planetesimal.ice_abund
+
+        if tuple(pla) != names:
+            raise RuntimeError(
+                "Planetesimal species ordering mismatch"
+            )
+
+        assignments.append((
+            "pla_ice",
+            pla.data,
+            sink["pla_ice"]
+        ))
+
+    elif sink["pla_ice"] is not None:
+
+        raise RuntimeError(
+            "Unexpected planetesimal chemistry"
+        )
+
+    # ==========================================
+    # 4. Preserve aggregate planetary chemistry
+    # ==========================================
+
+    Zc_old = (
+        planets.X_core * planets.M_core
+    ).sum()
+
+    Ze_old = (
+        planets.X_env * planets.M_env
+    ).sum()
+
+    Zc_new = corrected["core_species"].sum()
+
+    Ze_new = corrected["env_species"].sum()
+
+    np.testing.assert_allclose(
+        [Zc_new, Ze_new],
+        [Zc_old, Ze_old],
+        rtol=1e-12,
+        atol=1e-14
+    )
+
+    # ==========================================
+    # 5. Prepare fragmentation velocity update
+    # ==========================================
+
+    active = sink["depletion_p"] > 0
+
+    uf_new = np.broadcast_to(
+        disc._uf,
+        disc.Sigma.shape
+    ).copy()
+
+    if np.any(active):
+
+        volatile = np.array([
+            "grain" not in spec
+            for spec in names
+        ])
+
+        ice_new = sink["ice"]
+
+        ice_total = ice_new.sum(axis=0)
+
+        volatile_total = (
+            ice_new[volatile].sum(axis=0)
+        )
+
+        f_ice = (
+            volatile_total
+            / (ice_total + 1e-300)
+        )
+
+        uf_new[active] = (
+            disc._frag_velocity(f_ice)[active]
+        )
+
+    if not np.all(np.isfinite(uf_new)):
+        raise RuntimeError(
+            "Non-finite fragmentation velocity"
+        )
+
+    # ==========================================
+    # 6. Validate all assignments before mutation
+    # ==========================================
+
+    for name, target, value in assignments:
+
+        if target.shape != value.shape:
+            raise ValueError(
+                f"{name}: shape mismatch"
+            )
+
+        if not target.flags.writeable:
+            raise RuntimeError(
+                f"{name}: target is not writable"
+            )
+
+        if not np.can_cast(
+            value.dtype,
+            target.dtype,
+            casting="safe"
+        ):
+            raise RuntimeError(
+                f"{name}: unsafe dtype conversion"
+            )
+
+        if not np.all(np.isfinite(value)):
+            raise RuntimeError(
+                f"{name}: non-finite reconstructed state"
+            )
+
+        if np.any(value < 0):
+            raise RuntimeError(
+                f"{name}: negative reconstructed state"
+            )
+
+    # ==========================================
+    # 7. Apply all reconstructed arrays
+    # ==========================================
+
+    for name, target, value in assignments:
+
+        np.copyto(
+            target, value,
+            casting="safe"
+        )
+
+    if np.any(active):
+        disc._uf = uf_new
