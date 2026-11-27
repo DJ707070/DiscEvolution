@@ -587,3 +587,261 @@ def reconstruct_solid_state(
         "depletion_p": depletion_p,
         "depletion_pl": depletion_pl
     }
+
+
+def reconstruct_chemical_state(
+    R_edges, Sigma, eps, fm,
+    Q_p, Q_pl,
+    ice, gas, pla_ice=None
+):
+    """
+    Reconstruct bulk and chemical disc inventories
+    after planetary solid accretion.
+
+    Chemical abundances are normalized to the
+    total mixture surface density.
+
+    Assumes small dust and pebbles share the
+    same local chemical composition.
+
+    Returns updated arrays and species-resolved
+    mass transfers without modifying inputs.
+    """
+
+    Sigma = np.asarray(Sigma, dtype=float)
+    eps = np.asarray(eps, dtype=float)
+
+    Q_p = np.asarray(Q_p, dtype=float)
+    Q_pl = np.asarray(Q_pl, dtype=float)
+
+    ice = np.asarray(ice, dtype=float)
+    gas = np.asarray(gas, dtype=float)
+
+    # ==========================================
+    # 1. Reconstruct the bulk disc state
+    # ==========================================
+
+    result = reconstruct_solid_state(
+        R_edges, Sigma, eps, fm, Q_p, Q_pl
+    )
+
+    Sigma_new = result["Sigma"]
+    eps_new = result["eps"]
+
+    Ncells = Sigma.size
+
+    # ==========================================
+    # 2. Validate chemical arrays
+    # ==========================================
+
+    if (
+        ice.ndim != 2
+        or ice.shape[1] != Ncells
+        or ice.shape[0] == 0
+    ):
+        raise ValueError("Invalid ice abundance shape")
+
+    if gas.shape != ice.shape:
+        raise ValueError("Gas and ice shape mismatch")
+
+    has_planetesimals = eps.shape[0] == 3
+
+    if has_planetesimals:
+
+        if pla_ice is None:
+            raise ValueError(
+                "Missing planetesimal chemistry"
+            )
+
+        pla_ice = np.asarray(pla_ice, dtype=float)
+
+        if pla_ice.shape != ice.shape:
+            raise ValueError(
+                "Planetesimal chemistry shape mismatch"
+            )
+
+        chemical_arrays = (ice, gas, pla_ice)
+
+    else:
+
+        if pla_ice is not None:
+            raise ValueError(
+                "Chemistry supplied for absent planetesimals"
+            )
+
+        chemical_arrays = (ice, gas)
+
+    for arr in chemical_arrays:
+
+        if not np.all(np.isfinite(arr)):
+            raise ValueError(
+                "Non-finite chemical abundance"
+            )
+
+        if np.any(arr < 0):
+            raise ValueError(
+                "Negative chemical abundance"
+            )
+
+    # ==========================================
+    # 3. Check consistency with bulk reservoirs
+    # ==========================================
+
+    mobile = eps[0] + eps[1]
+
+    ice_total = ice.sum(axis=0)
+
+    if not np.allclose(
+        ice_total, mobile,
+        rtol=1e-10, atol=0
+    ):
+        raise RuntimeError(
+            "Mobile-solid chemistry does not "
+            "match bulk mobile-solid fraction"
+        )
+
+    if has_planetesimals:
+
+        pla_total = pla_ice.sum(axis=0)
+
+        if not np.allclose(
+            pla_total, eps[2],
+            rtol=1e-10, atol=0
+        ):
+            raise RuntimeError(
+                "Planetesimal chemistry does not "
+                "match bulk planetesimal fraction"
+            )
+
+    # ==========================================
+    # 4. Calculate species mass fractions
+    # ==========================================
+
+    X_p = np.divide(
+        ice,
+        ice_total,
+        out=np.zeros_like(ice),
+        where=ice_total > 0
+    )
+
+    if has_planetesimals:
+
+        X_pl = np.divide(
+            pla_ice,
+            pla_total,
+            out=np.zeros_like(pla_ice),
+            where=pla_total > 0
+        )
+
+    else:
+
+        X_pl = np.zeros_like(ice)
+
+    # ==========================================
+    # 5. Species-resolved mass transfers
+    #    Units: Earth masses
+    # ==========================================
+
+    Q_p_species = X_p * Q_p
+
+    Q_pl_species = X_pl * Q_pl
+
+    if not np.allclose(
+        Q_p_species.sum(axis=0),
+        Q_p,
+        rtol=1e-12, atol=0
+    ):
+        raise RuntimeError(
+            "Pebble species mass accounting failed"
+        )
+
+    if not np.allclose(
+        Q_pl_species.sum(axis=0),
+        Q_pl,
+        rtol=1e-12, atol=0
+    ):
+        raise RuntimeError(
+            "Planetesimal species mass accounting failed"
+        )
+
+    # ==========================================
+    # 6. Identify affected cells
+    # ==========================================
+
+    active = (Q_p > 0) | (Q_pl > 0)
+
+    ice_new = ice.copy()
+    gas_new = gas.copy()
+
+    pla_ice_new = (
+        pla_ice.copy()
+        if has_planetesimals
+        else None
+    )
+
+    # ==========================================
+    # 7. Reconstruct mobile-solid chemistry
+    # ==========================================
+
+    mobile_new = eps_new[0] + eps_new[1]
+
+    ice_new[:, active] = (
+        X_p[:, active] * mobile_new[active]
+    )
+
+    # ==========================================
+    # 8. Reconstruct planetesimal chemistry
+    # ==========================================
+
+    if has_planetesimals:
+
+        pla_ice_new[:, active] = (
+            X_pl[:, active] * eps_new[2, active]
+        )
+
+    # ==========================================
+    # 9. Renormalize gas-phase chemistry
+    # ==========================================
+
+    gas_new[:, active] = np.divide(
+        gas[:, active] * Sigma[active],
+        Sigma_new[active],
+        out=np.zeros_like(gas[:, active]),
+        where=Sigma_new[active] > 0
+    )
+
+    # ==========================================
+    # 10. Validate reconstructed chemistry
+    # ==========================================
+
+    updated_arrays = (
+        (ice_new, gas_new, pla_ice_new)
+        if has_planetesimals
+        else (ice_new, gas_new)
+    )
+
+    for arr in updated_arrays:
+
+        if not np.all(np.isfinite(arr)):
+            raise RuntimeError(
+                "Non-finite reconstructed chemistry"
+            )
+
+        if np.any(arr < 0):
+            raise RuntimeError(
+                "Negative reconstructed chemistry"
+            )
+
+    # ==========================================
+    # 11. Return bulk and chemical quantities
+    # ==========================================
+
+    result.update({
+        "ice": ice_new,
+        "gas": gas_new,
+        "pla_ice": pla_ice_new,
+        "Q_p_species": Q_p_species,
+        "Q_pl_species": Q_pl_species
+    })
+
+    return result
