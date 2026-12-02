@@ -137,7 +137,19 @@ class SolidSinkAccumulator:
     Q_p and Q_pl are measured in earth masses
     Disc is not modified
     """
-    def __init__(self,model,planets, track_transfer_details=False):
+    def __init__(self,model,planets, track_transfer_details=False,
+                 negative_policy="raise"):
+        if negative_policy not in ("raise", "clip"):
+            raise ValueError("Unknown negative-counter policy")
+        self.negative_policy = negative_policy
+        self.counter_names = (
+            "pebbles", "planetesimals_insitu", "planetesimals_migration",
+            "planetesimals_insitu_env", "planetesimals_migration_env"
+        )
+        self.applied_totals = np.zeros(5)
+        self.counter_correction = np.zeros(5)
+        self.absolute_correction = np.zeros(5)
+        self.clipping_events = []
         if planets.N != 1:
             raise ValueError("SolidSinkAccumulator currently supports only one planet per simulation.")
         self.model = model
@@ -233,10 +245,15 @@ class SolidSinkAccumulator:
         # Newly accreted mass through each channel.
         delta_C = (y[self.state_size:self.detail_start]- self.prev_y[self.state_size:self.detail_start])
 
+        raw_solid = delta_C.copy()
         if np.any(delta_C < 0):
-            raise NonMonotoneAccretionError("Negative solid accretion increment")
+            if self.negative_policy == "raise":
+                raise NonMonotoneAccretionError("Negative solid accretion increment")
+            delta_C = np.maximum(delta_C, 0.0)
 
         delta_C_p, delta_C_in, delta_C_mig = delta_C
+        raw_env = np.zeros(2)
+        delta_env = np.zeros(2)
         delta_C_in_env = 0.0
         delta_C_mig_env = 0.0
 
@@ -248,6 +265,8 @@ class SolidSinkAccumulator:
                 y[j:j+2]
                 - self.prev_y[j:j+2]
             )
+
+            raw_env = delta_env.copy()
 
             delta_total = np.array([
                 delta_C_in,
@@ -276,18 +295,20 @@ class SolidSinkAccumulator:
 
             tol = 64 * np.finfo(float).eps * scale
 
-            if np.any(delta_env < -tol):
-                raise RuntimeError(
-                    "Negative planetesimal envelope increment"
-                )
+            if self.negative_policy == "raise":
+                if np.any(delta_env < -tol):
+                    raise RuntimeError(
+                        "Negative planetesimal envelope increment"
+                    )
 
-            if np.any(delta_env > delta_total + tol):
-                raise RuntimeError(
-                    "Envelope increment exceeds total "
-                    "planetesimal accretion"
-                )
+                if np.any(delta_env > delta_total + tol):
+                    raise RuntimeError(
+                        "Envelope increment exceeds total "
+                        "planetesimal accretion"
+                    )
 
-            # Correct only already-validated roundoff.
+            # Bound the destination transfer by the applied channel total.
+            # In strict mode only validated roundoff reaches this point.
             delta_env = np.clip(
                 delta_env, 0.0, delta_total
             )
@@ -398,6 +419,39 @@ class SolidSinkAccumulator:
             diagnostics["dt"] = t - self.prev_t
 
             self.diagnostics.append(diagnostics)
+
+        # Record raw-to-applied corrections only after successful allocation.
+        # Do not edit y or prev_y: future differences must use raw ODE values.
+        raw = np.r_[raw_solid, raw_env]
+        applied = np.r_[delta_C, delta_env]
+        change = applied - raw
+        self.applied_totals += applied
+        self.counter_correction += change
+        self.absolute_correction += np.abs(change)
+
+        if self.negative_policy == "clip":
+            for k in np.flatnonzero(change != 0.0):
+                idx = self.state_size + k
+                event = {
+                    "channel": self.counter_names[k],
+                    "step": self.n_steps,
+                    "t_start_yr": self.prev_t / (2.0*np.pi),
+                    "t_end_yr": t / (2.0*np.pi),
+                    "dt_yr": (t-self.prev_t) / (2.0*np.pi),
+                    "counter_old": float(self.prev_y[idx]),
+                    "counter_new": float(y[idx]),
+                    "raw_increment": float(raw[k]),
+                    "applied_increment": float(applied[k]),
+                    "correction": float(change[k]),
+                    "a_old_AU": float(a_old),
+                    "a_new_AU": float(a_new),
+                    "Mp_old_Mearth": float(self.prev_y[1]+self.prev_y[2]),
+                    "Mp_new_Mearth": float(y[1]+y[2])
+                }
+                self.clipping_events.append(event)
+                print("WARNING: accretion counter clipped | " +
+                      " | ".join(f"{key}={value}" for key, value in event.items()),
+                      flush=True)
 
         # Store current state for the next callback.
         self.prev_t = t
@@ -1205,7 +1259,7 @@ def reconstruct_planetary_chemistry(
     }
 
 def apply_reconstructed_state(
-    disc, planets, sink, corrected
+    disc, planets, sink, corrected, mass_correction=None
 ):
     """
     Apply validated bulk and chemical reconstruction
@@ -1214,8 +1268,9 @@ def apply_reconstructed_state(
     Must be called immediately after reconstruction,
     before any further disc or planetary evolution.
 
-    Does not advance time, alter grain sizes,
-    or recalculate planetary bulk masses.
+    Does not advance time or alter grain sizes.
+    An optional explicit bulk mass correction reconciles
+    clipped solid transfers with the original ODE state.
 
     Currently supports chemistry-enabled discs.
     """
@@ -1297,7 +1352,7 @@ def apply_reconstructed_state(
         )
 
     # ==========================================
-    # 4. Preserve aggregate planetary chemistry
+    # 4. Reconcile aggregate planetary chemistry
     # ==========================================
 
     Zc_old = (
@@ -1312,12 +1367,28 @@ def apply_reconstructed_state(
 
     Ze_new = corrected["env_species"].sum()
 
+    if mass_correction is None:
+        mass_correction = np.zeros(2)
+    mass_correction = np.asarray(mass_correction, dtype=float)
+    if mass_correction.shape != (2,) or not np.all(np.isfinite(mass_correction)):
+        raise ValueError("Invalid bulk mass correction")
+
+    # All clipped transfers are solid heavy-element transfers.
+    # H/He inventory is unchanged by the correction.
     np.testing.assert_allclose(
         [Zc_new, Ze_new],
-        [Zc_old, Ze_old],
+        np.array([Zc_old, Ze_old]) + mass_correction,
         rtol=1e-12,
         atol=1e-14
     )
+
+    if np.any(mass_correction != 0):
+        assignments.extend([
+            ("M_core", planets.M_core,
+             planets.M_core + mass_correction[0]),
+            ("M_env", planets.M_env,
+             planets.M_env + mass_correction[1])
+        ])
 
     # ==========================================
     # 5. Prepare fragmentation velocity update
@@ -1418,7 +1489,8 @@ def integrate_with_solid_sink(
     planets,
     dt,
     max_step=2.0*np.pi,
-    nsteps=10000
+    nsteps=10000,
+    negative_policy="clip"
 ):
     """
     Integrate one planetary outer timestep with
@@ -1436,7 +1508,11 @@ def integrate_with_solid_sink(
     Gas accretion is tracked but not removed
     from the disc.
 
-    Returns integrated counters and diagnostics.
+    By default, negative solid increments are clipped, logged,
+    and reconciled with bulk and chemical planetary masses.
+    The legacy strict/retry policy is available via negative_policy="raise".
+
+    Returns applied counters, raw ODE counters and diagnostics.
     """
 
     # ==========================================
@@ -1483,6 +1559,8 @@ def integrate_with_solid_sink(
 
     if not np.isfinite(max_step) or max_step <= 0:
         raise ValueError("Invalid maximum planetary timestep")
+    if negative_policy not in ("raise", "clip"):
+        raise ValueError("Unknown negative-counter policy")
 
     initial_state = {
         field: getattr(planets, field).copy()
@@ -1505,6 +1583,9 @@ def integrate_with_solid_sink(
         for i in range(5)
     ]
 
+    if negative_policy == "clip":
+        caps = [max_step]
+
     retry_history = []
 
     # ==========================================
@@ -1519,7 +1600,8 @@ def integrate_with_solid_sink(
         acc = SolidSinkAccumulator(
             model,
             planets,
-            track_transfer_details=True
+            track_transfer_details=True,
+            negative_policy=negative_policy
         )
 
         try:
@@ -1578,6 +1660,39 @@ def integrate_with_solid_sink(
     # 5. Validate spatial mass accounting
     # ==========================================
 
+    raw_counters = {key: value.copy() for key, value in counters.items()}
+    raw_totals = np.array([raw_counters[key][0] for key in acc.counter_names])
+
+    # Verify raw ODE increments and applied increments reconcile.
+    np.testing.assert_allclose(
+        acc.applied_totals, raw_totals + acc.counter_correction,
+        rtol=1e-12, atol=1e-18
+    )
+
+    # Keep the raw bulk ODE invariant independent of clipping.
+    f = model._f_gas
+    def bulk_gains(values, gas):
+        p, insitu, mig, insitu_env, mig_env = values
+        env_pl = insitu_env + mig_env
+        return np.array([(1-f)*p + insitu + mig - env_pl,
+                         f*p + env_pl + gas])
+
+    raw_bulk_gain = np.array([planets.M_core[0]-Mc_before,
+                              planets.M_env[0]-Me_before])
+    np.testing.assert_allclose(
+        raw_bulk_gain,
+        bulk_gains(raw_totals, raw_counters["gas"][0]),
+        rtol=1e-8, atol=1e-12
+    )
+
+    # The signed correction can redistribute mass between core/envelope.
+    # Total bulk correction equals the sum of solid-channel corrections.
+    mass_correction = bulk_gains(acc.counter_correction, 0.0)
+    corrected_bulk = np.array([planets.M_core[0], planets.M_env[0]]) + mass_correction
+    counters = {key: value.copy() for key, value in raw_counters.items()}
+    for key, applied in zip(acc.counter_names, acc.applied_totals):
+        counters[key][0] = applied
+
     C_p = counters["pebbles"][0]
 
     C_pl = (
@@ -1622,11 +1737,11 @@ def integrate_with_solid_sink(
     )
 
     actual_core_gain = (
-        planets.M_core[0] - Mc_before
+        corrected_bulk[0] - Mc_before
     )
 
     actual_env_gain = (
-        planets.M_env[0] - Me_before
+        corrected_bulk[1] - Me_before
     )
 
     np.testing.assert_allclose(
@@ -1670,8 +1785,8 @@ def integrate_with_solid_sink(
     corrected = reconstruct_planetary_chemistry(
         core_before,
         env_before,
-        planets.M_core[0],
-        planets.M_env[0],
+        corrected_bulk[0],
+        corrected_bulk[1],
         sink,
         acc.Q_pl_env,
         f,
@@ -1686,7 +1801,8 @@ def integrate_with_solid_sink(
         disc,
         planets,
         sink,
-        corrected
+        corrected,
+        mass_correction=mass_correction
     )
 
     # ==========================================
@@ -1695,6 +1811,12 @@ def integrate_with_solid_sink(
 
     return {
         "counters": counters,
+        "raw_counters": raw_counters,
+        "counter_correction": dict(zip(acc.counter_names, acc.counter_correction)),
+        "absolute_counter_correction": dict(zip(acc.counter_names, acc.absolute_correction)),
+        "clipping_events": acc.clipping_events,
+        "core_mass_correction": float(mass_correction[0]),
+        "env_mass_correction": float(mass_correction[1]),
         "Q_p": acc.Q_p,
         "Q_pl": acc.Q_pl,
         "Q_pl_env": acc.Q_pl_env,
