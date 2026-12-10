@@ -72,6 +72,178 @@ def annulus_overlap_areas(R_edges, R_lo, R_hi):
 
     return A_overlap
 
+def interpolation_effective_areas(
+    R_edges, R_centres, R_lo, R_hi
+):
+    """
+    Calculate interpolation-consistent effective source areas.
+
+    The effective area associated with cell k is
+
+        A_eff[k] = 2*pi * integral(R * phi_k(R) dR)
+
+    where phi_k is the piecewise-linear interpolation
+    basis function associated with radial cell centre k.
+
+    The integration interval is split at cell centres.
+    Each segment is integrated using two-point
+    Gauss-Legendre quadrature.
+
+    Parameters
+    ----------
+    R_edges : ndarray
+        Radial cell boundaries in AU.
+
+    R_centres : ndarray
+        Actual radial cell centres in AU.
+
+    R_lo, R_hi : float
+        Inner and outer source-region boundaries in AU.
+
+    Returns
+    -------
+    areas : ndarray
+        Effective area associated with each stored
+        radial cell, in cm^2.
+    """
+
+    edges = np.asarray(R_edges, dtype=float)
+    centres = np.asarray(R_centres, dtype=float)
+
+    # ==========================================
+    # 1. Validate radial grid
+    # ==========================================
+
+    if (
+        edges.ndim != 1
+        or edges.size < 2
+        or not np.all(np.isfinite(edges))
+        or np.any(edges < 0)
+        or np.any(np.diff(edges) <= 0)
+    ):
+        raise ValueError("Invalid radial grid")
+
+    if (
+        centres.shape != (edges.size - 1,)
+        or not np.all(np.isfinite(centres))
+        or np.any(centres <= edges[:-1])
+        or np.any(centres >= edges[1:])
+    ):
+        raise ValueError("Invalid radial cell centres")
+
+    if (
+        not np.isfinite(R_lo)
+        or not np.isfinite(R_hi)
+        or R_hi < R_lo
+    ):
+        raise ValueError("Invalid source boundaries")
+
+    areas = np.zeros_like(centres)
+
+    # ==========================================
+    # 2. Restrict source to physical disc domain
+    # ==========================================
+
+    lo = max(R_lo, edges[0])
+    hi = min(R_hi, edges[-1])
+
+    if hi <= lo:
+        return areas
+
+    # ==========================================
+    # 3. Split at internal cell centres
+    # ==========================================
+
+    first = np.searchsorted(
+        centres, lo, side="right"
+    )
+
+    last = np.searchsorted(
+        centres, hi, side="left"
+    )
+
+    breaks = np.r_[
+        lo,
+        centres[first:last],
+        hi
+    ]
+
+    # ==========================================
+    # 4. Two-point Gaussian quadrature
+    # ==========================================
+
+    # Quadrature positions expressed as fractions
+    # of the local integration interval.
+
+    f = np.array([
+        (1.0 - 1.0 / np.sqrt(3.0)) / 2.0,
+        (1.0 + 1.0 / np.sqrt(3.0)) / 2.0
+    ])
+
+    # ==========================================
+    # 5. Integrate each interpolation segment
+    # ==========================================
+
+    for L, U in zip(breaks[:-1], breaks[1:]):
+
+        width = U - L
+
+        i = np.searchsorted(
+            centres, L, side="right"
+        ) - 1
+
+        # --------------------------------------
+        # Constant interpolation near boundaries
+        # --------------------------------------
+
+        if i < 0 or i == centres.size - 1:
+
+            k = 0 if i < 0 else i
+
+            areas[k] += (
+                np.pi * width * (U + L)
+            )
+
+            continue
+
+        # --------------------------------------
+        # Interior linear interpolation
+        # --------------------------------------
+
+        D = centres[i + 1] - centres[i]
+
+        # Physical quadrature radii
+        q = L + width * f
+
+        # Interpolation coefficients evaluated
+        # using local endpoint contributions.
+
+        phi_left = (
+            (1.0 - f) * (centres[i + 1] - L) / D
+            + f * (centres[i + 1] - U) / D
+        )
+
+        phi_right = (
+            (1.0 - f) * (L - centres[i]) / D
+            + f * (U - centres[i]) / D
+        )
+
+        # 2*pi*h = pi*(U-L)
+        factor = np.pi * width
+
+        areas[i] += factor * np.dot(
+            q, phi_left
+        )
+
+        areas[i + 1] += factor * np.dot(
+            q, phi_right
+        )
+
+    # ==========================================
+    # 6. Convert AU^2 to cm^2
+    # ==========================================
+
+    return areas * AU**2
 
 def source_mass_weights(R_edges, Sigma, R_lo, R_hi):
     """
