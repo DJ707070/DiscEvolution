@@ -302,6 +302,98 @@ def source_mass_weights(R_edges, Sigma, R_lo, R_hi):
 
     return weights, M_available
 
+def interpolation_source_mass_weights(
+    R_edges, R_centres, Sigma, R_lo, R_hi
+):
+    """
+    Calculate interpolation-consistent source mass weights.
+
+    The reconstructed mass contribution of cell k is
+
+        M_interp[k] = Sigma[k] * A_eff[k] / Mearth
+
+    The normalized allocation weight is
+
+        w[k] = M_interp[k] / sum(M_interp)
+
+    Parameters
+    ----------
+    R_edges : ndarray
+        Radial cell boundaries in AU.
+
+    R_centres : ndarray
+        Radial cell centres in AU.
+
+    Sigma : ndarray
+        Surface density of the accreted solid population
+        in g/cm^2.
+
+    R_lo, R_hi : float
+        Source-region boundaries in AU.
+
+    Returns
+    -------
+    weights : ndarray
+        Dimensionless normalized mass allocation weights.
+
+    M_interp : ndarray
+        Reconstructed source mass contributions
+        in Earth masses.
+
+        These are not the full physical cell inventories.
+    """
+
+    Sigma = np.asarray(Sigma, dtype=float)
+
+    # ==========================================
+    # 1. Calculate effective source areas
+    # ==========================================
+
+    A_eff = interpolation_effective_areas(
+        R_edges,
+        R_centres,
+        R_lo,
+        R_hi
+    )
+
+    # ==========================================
+    # 2. Validate surface densities
+    # ==========================================
+
+    if Sigma.shape != A_eff.shape:
+        raise ValueError("Surface density shape mismatch")
+
+    if not np.all(np.isfinite(Sigma)):
+        raise ValueError("Non-finite surface density")
+
+    if np.any(Sigma < 0):
+        raise ValueError("Negative surface density")
+
+    # ==========================================
+    # 3. Reconstruct source mass contributions
+    # ==========================================
+
+    M_interp = Sigma * A_eff / Mearth
+
+    M_total = M_interp.sum()
+
+    if not np.isfinite(M_total):
+        raise RuntimeError(
+            "Invalid interpolated source mass"
+        )
+
+    if M_total <= 0:
+        raise RuntimeError(
+            "No solid mass in interpolated source region"
+        )
+
+    # ==========================================
+    # 4. Normalize the mass contributions
+    # ==========================================
+
+    weights = M_interp / M_total
+
+    return weights, M_interp
 class SolidSinkAccumulator:
     """
     Accumulate radial solid mass-transfer arrays
