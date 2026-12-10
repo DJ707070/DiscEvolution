@@ -1807,7 +1807,8 @@ def integrate_with_solid_sink(
     dt,
     max_step=2.0*np.pi,
     nsteps=10000,
-    negative_policy="clip"
+    negative_policy="clip",
+    interpolation_channels=()
 ):
     """
     Integrate one planetary outer timestep with
@@ -1918,7 +1919,8 @@ def integrate_with_solid_sink(
             model,
             planets,
             track_transfer_details=True,
-            negative_policy=negative_policy
+            negative_policy=negative_policy,
+            interpolation_channels=interpolation_channels
         )
 
         try:

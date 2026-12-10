@@ -684,6 +684,7 @@ def _integrate(h5f, groups, disc, grid, planets, planet_model, gas, dust, diffus
     transport_params = config['transport']
     chemistry_params = config['chemistry']
     planet_params = config['planets']
+    interpolation_channels= tuple(planet_params.get("solid_sink_interpolation_channels", ()))
     planetesimal_params = config['planetesimal']
     have_planets = planet_params['include_planets']
 
@@ -800,7 +801,8 @@ def _integrate(h5f, groups, disc, grid, planets, planet_model, gas, dust, diffus
                             planet_model,
                             planets,
                             dt,
-                            max_step=yr
+                            max_step=yr,
+                            interpolation_channels=interpolation_channels
                         )
 
                     except Exception:
