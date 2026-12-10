@@ -402,7 +402,7 @@ class SolidSinkAccumulator:
     Disc is not modified
     """
     def __init__(self,model,planets, track_transfer_details=False,
-                 negative_policy="raise"):
+                 negative_policy="raise", interpolation_channels=()):
         if negative_policy not in ("raise", "clip"):
             raise ValueError("Unknown negative-counter policy")
         self.negative_policy = negative_policy
@@ -420,6 +420,35 @@ class SolidSinkAccumulator:
         disc = model._disc
         self.Nspec= planets.X_core.shape[0] if planets.chem else 0
         self.R_edges = disc.R_edge.copy()
+        # ==========================================
+        # Spatial source allocation prescription
+        # ==========================================
+
+        valid_channels = {
+            "pebbles",
+            "planetesimals_insitu",
+            "planetesimals_migration"
+        }
+
+        self.interpolation_channels = frozenset(
+            interpolation_channels
+        )
+
+        if not self.interpolation_channels.issubset(
+            valid_channels
+        ):
+            raise ValueError(
+                "Unknown interpolation accretion channel"
+            )
+
+        self.R_centres = None
+
+        if self.interpolation_channels:
+
+            self.R_centres = np.asarray(
+                disc.grid.Rc,
+                dtype=float
+            ).copy()
         self.Sigma_p = disc.Sigma_D[1].copy()  # Pebbles
         self.state_size = 3 + 2*self.Nspec
         self.track_transfer_details = track_transfer_details
@@ -451,7 +480,30 @@ class SolidSinkAccumulator:
         self.diagnostics = []
 
     def _allocate(self, delta_C, Sigma, R_lo, R_hi, channel, a_old, a_new, R_src = None):
-        weights, available = source_mass_weights(self.R_edges, Sigma, R_lo, R_hi)
+        if channel in self.interpolation_channels:
+
+            weights, available = (
+                interpolation_source_mass_weights(
+                    self.R_edges,
+                    self.R_centres,
+                    Sigma,
+                    R_lo,
+                    R_hi
+                )
+            )
+
+            allocation_mode = "interpolated"
+
+        else:
+
+            weights, available = source_mass_weights(
+                self.R_edges,
+                Sigma,
+                R_lo,
+                R_hi
+            )
+
+            allocation_mode = "geometric"
         delta_Q = delta_C * weights
         M_available = available.sum()
         a_mid = 0.5 * (a_old + a_new)
@@ -474,7 +526,8 @@ class SolidSinkAccumulator:
             "eta_cell": delta_a / cell_width,
             "source_area": source_area,
             "swept_area": swept_area,
-            "n_cells": np.count_nonzero(weights)
+            "n_cells": np.count_nonzero(weights),
+            "allocation_mode": allocation_mode,
         }
 
         if R_src is not None:
