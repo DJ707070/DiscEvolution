@@ -440,15 +440,26 @@ class SolidSinkAccumulator:
             raise ValueError(
                 "Unknown interpolation accretion channel"
             )
+                # Cell centres are needed for interpolation
+        # diagnostics, even in geometric mode.
 
         self.R_centres = None
 
-        if self.interpolation_channels:
+        grid = getattr(disc, "grid", None)
+        centres = getattr(grid, "Rc", None)
+
+        if centres is not None:
 
             self.R_centres = np.asarray(
-                disc.grid.Rc,
+                centres,
                 dtype=float
             ).copy()
+
+        elif self.interpolation_channels:
+
+            raise ValueError(
+                "Interpolation requires radial cell centres"
+            )
         self.Sigma_p = disc.Sigma_D[1].copy()  # Pebbles
         self.state_size = 3 + 2*self.Nspec
         self.track_transfer_details = track_transfer_details
@@ -511,7 +522,74 @@ class SolidSinkAccumulator:
         k = np.searchsorted(self.R_edges, a_mid,side='right') - 1
         k = np.clip(k, 0, len(Sigma)-1)
         cell_width = self.R_edges[k+1] - self.R_edges[k]
-        source_area = annulus_overlap_areas(self.R_edges, R_lo, R_hi).sum()
+            # ==========================================
+        # Compare both source mass reconstructions
+        # ==========================================
+
+        A_geom = annulus_overlap_areas(
+            self.R_edges,
+            R_lo,
+            R_hi
+        )
+
+        source_area = A_geom.sum()
+
+        if allocation_mode == "geometric":
+
+            # Reuse the already calculated mass.
+            M_available_geom = M_available
+
+            if self.R_centres is not None:
+
+                A_eff = interpolation_effective_areas(
+                    self.R_edges,
+                    self.R_centres,
+                    R_lo,
+                    R_hi
+                )
+
+                M_available_interp = (
+                    Sigma * A_eff / Mearth
+                ).sum()
+
+            else:
+
+                # Compatibility with older synthetic
+                # discs without radial cell centres.
+                M_available_interp = np.nan
+
+        else:
+
+            # Reuse the already calculated mass.
+            M_available_interp = M_available
+
+            M_available_geom = (
+                Sigma * A_geom / Mearth
+            ).sum()
+
+        # ==========================================
+        # Source mass ratios
+        # ==========================================
+
+        eta_M_geom = (
+            delta_C / M_available_geom
+            if M_available_geom > 0
+            else np.inf
+        )
+
+        if np.isnan(M_available_interp):
+
+            eta_M_interp = np.nan
+
+        elif M_available_interp > 0:
+
+            eta_M_interp = (
+                delta_C / M_available_interp
+            )
+
+        else:
+
+            eta_M_interp = np.inf
         if delta_a>0:
             swept_area = annulus_overlap_areas(self.R_edges, min(a_old,a_new), max(a_old,a_new)).sum()
         else:
@@ -528,7 +606,11 @@ class SolidSinkAccumulator:
             "swept_area": swept_area,
             "n_cells": np.count_nonzero(weights),
             "allocation_mode": allocation_mode,
-        }
+            "M_available_geom": M_available_geom,
+            "M_available_interp": M_available_interp,
+            "eta_M_geom": eta_M_geom,
+            "eta_M_interp": eta_M_interp
+                    }
 
         if R_src is not None:
             diagnostics["R_src"] = R_src
