@@ -427,7 +427,7 @@ def create_output_file(outfile, grid, config, Nchem, alpha_SS):
     )
 
     if h5f.attrs["solid_sink"]:
-        h5f.attrs["planet_max_step_yr"] = 1.0
+        h5f.attrs["planet_max_step_yr"] = float(planet_params.get("planet_max_step_yr", 1.0))
 
     # ---- scalar time series ----
     for name in ["t", "disk_Mdot_star", "disk_Mass", "Tc", "Sigc"]:
@@ -685,6 +685,15 @@ def _integrate(h5f, groups, disc, grid, planets, planet_model, gas, dust, diffus
     chemistry_params = config['chemistry']
     planet_params = config['planets']
     interpolation_channels= tuple(planet_params.get("solid_sink_interpolation_channels", ()))
+    planet_max_step_yr = float(
+        planet_params.get("planet_max_step_yr", 1.0)
+    )
+
+    if (
+        not np.isfinite(planet_max_step_yr)
+        or planet_max_step_yr < 0
+    ):
+        raise ValueError("Invalid planetary timestep cap")
     planetesimal_params = config['planetesimal']
     have_planets = planet_params['include_planets']
 
@@ -789,6 +798,39 @@ def _integrate(h5f, groups, disc, grid, planets, planet_model, gas, dust, diffus
             if chemistry_params["on"]:
                 d2g = disc.dust_frac[:-1].sum(0) if disc._planetesimal else disc.dust_frac.sum(0)
                 chemistry.update(dt, disc.T, disc.midplane_gas_density, d2g, disc.chem)
+
+                # Warn and clip negative chemical abundances.
+                for phase, abund in (
+                    ("ice", disc.chem.ice.data),
+                    ("gas", disc.chem.gas.data)
+                ):
+
+                    negative = abund < 0
+
+                    if np.any(negative):
+
+                        print(
+                            "WARNING: negative chemical abundance"
+                            f" | time_yr={t/yr:.12g}"
+                            f" | phase={phase}"
+                            f" | count={np.count_nonzero(negative)}"
+                            f" | minimum={abund[negative].min():.16e}"
+                            f" | total_correction={-abund[negative].sum():.16e}",
+                            flush=True
+                        )
+
+                        for species, cell in np.argwhere(negative):
+
+                            print(
+                                f"  species_index={species}"
+                                f" | cell={cell}"
+                                f" | R_AU={grid.Rc[cell]:.12g}"
+                                f" | abundance={abund[species, cell]:.16e}",
+                                flush=True
+                            )
+
+                        abund[negative] = 0.0
+
                 disc.update_ices(disc.chem.ice)
 
             # --- planet growth/migration ---
@@ -801,7 +843,11 @@ def _integrate(h5f, groups, disc, grid, planets, planet_model, gas, dust, diffus
                             planet_model,
                             planets,
                             dt,
-                            max_step=yr,
+                            max_step=(
+                                dt
+                                if planet_max_step_yr == 0
+                                else min(dt, planet_max_step_yr * yr)
+                            ),
                             interpolation_channels=interpolation_channels
                         )
 
